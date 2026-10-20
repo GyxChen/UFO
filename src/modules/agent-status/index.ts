@@ -74,7 +74,7 @@ export const agentStatusModule: FloatingModuleDefinition = {
      *   由 `overflowTooltipHeight` 按行数算，超出屏幕的部分由外壳夹进工作区、清单内部滚（见 lib/tooltip-size.ts）。
      */
     size: target => {
-      const overflow = overflowListFor(target.key, useAgentStatusStore().sessions)
+      const overflow = overflowListFor(target.key, useAgentStatusStore().lightSessions)
       return {
         width: AGENT_TOOLTIP_WIDTH,
         height: overflow ? overflowTooltipHeight(overflow.length) : AGENT_TOOLTIP_SESSION_HEIGHT,
@@ -88,7 +88,7 @@ export const agentStatusModule: FloatingModuleDefinition = {
      * 折叠在悬停期间都结束了就给 false，与单会话「目标已消失」同款处理。
      */
     hasContent: target => {
-      const sessions = useAgentStatusStore().sessions
+      const sessions = useAgentStatusStore().lightSessions
       const overflow = overflowListFor(target.key, sessions)
       return overflow ? overflow.length > 0 : sessions.some(session => session.key === target.key)
     },

@@ -213,6 +213,13 @@ export interface AgentStatusSettings {
    */
   sound_enabled: boolean
   /**
+   * 隐藏「没有提示词」的会话：开启后，还没采到用户提问的会话不占灯、不进 `+N` 折叠清单，
+   * 也不播提示音（判据见 `lib/agent-status` 的 `hasPromptText`）。
+   * 与 `token_unit` / `max_cells` / `sound_enabled` 一样只由前端解释，Rust 侧不读本字段。
+   * 默认关：新开张的 CLI 会话在第一条提问到达前也是真实会话，默认把它们抹掉会让人以为灯没工作。
+   */
+  hide_sessions_without_prompt: boolean
+  /**
    * 转灯日志的配置块（`module_settings['agent-status'].log`）。
    *
    * ⚠️ 界面上只有**一个 switch** 管它（关 = 完全不记；开 = 明细级 + hook 侧同记），
@@ -231,6 +238,8 @@ export const DEFAULT_AGENT_STATUS_SETTINGS: AgentStatusSettings = {
   max_cells: MAX_AGENT_CELLS,
   // 默认开：音效是「不看屏幕也能知道出事了」的那一半价值，默认关会没人发现它存在。
   sound_enabled: true,
+  // 默认关：过滤掉的是「真实存在但还没提问」的会话，默认开会让用户以为灯漏了。
+  hide_sessions_without_prompt: false,
   // 默认关：转灯日志是主动排障工具，不是常开黑匣子（明细级会落提问摘录）。
   log: DEFAULT_LOG_SETTINGS,
 }
@@ -275,6 +284,10 @@ export function agentStatusSettings(config: FloatingModuleConfig | null): AgentS
     max_cells: clampInt(raw.max_cells, ABS_MIN_CELLS, MAX_AGENT_CELLS, defaults.max_cells),
     // 布尔字段只认真正的布尔值：写错类型（如字符串 "false"）回落默认，不做隐式转换。
     sound_enabled: typeof raw.sound_enabled === 'boolean' ? raw.sound_enabled : defaults.sound_enabled,
+    hide_sessions_without_prompt:
+      typeof raw.hide_sessions_without_prompt === 'boolean'
+        ? raw.hide_sessions_without_prompt
+        : defaults.hide_sessions_without_prompt,
     // 日志整块交给 `logSettings` 解析：它有「有没有 log 块」这个判断，默认档因此能分清
     // 「没人打开过开关」(off) 与「写了但值不对」(normal)，不能并进这里的通用夹取。
     log: logSettings(raw),

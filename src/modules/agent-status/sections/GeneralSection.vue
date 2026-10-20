@@ -3,7 +3,7 @@
  * Agent 状态灯设置 · 常规：所有「填一下就完事」的配置，两块无卡头的短表单卡横向并排。
  *
  * 左卡 = 时间参数与全局取值（灯闪烁持续时间 / 无响应超时 / Token 单位 / 代理解析器），
- * 右卡 = 窗口与声音（窗口格子滑块 + 状态音效开关）。
+ * 右卡 = 窗口与声音（窗口格子滑块 + 隐藏无提示词会话的开关 + 状态音效开关）。
  * 都不带卡头：每一行的标题已经说清是什么，「行为 / 即时生效」这类汇总性标题是噪音。
  * 纵向堆叠会白白拉长页面，所以并排铺开 —— 一屏看完，不用滚；
  * 需要「占满高度 + 左右各自滚动」的面板（信息卡拓展 / 会话记录）才各占一个二级 tab。
@@ -52,6 +52,8 @@ const tokenUnitInput = ref<TokenUnit>(settings.value.token_unit)
 const proxyResolverInput = ref(settings.value.proxy_resolver)
 /** 状态音效开关：悬浮窗前端播放，关掉后三种跳色都不出声。 */
 const soundEnabledInput = ref(settings.value.sound_enabled)
+/** 「隐藏无提示词的会话」开关：开着时还没采到提问的会话不占灯、不进折叠清单。 */
+const hidePromptlessInput = ref(settings.value.hide_sessions_without_prompt)
 
 /** 代理解析器选项：这是本组件自己的概念，所以由本组件自己向后端拉。 */
 const resolvers = ref<ProxyResolverInfo[]>([])
@@ -67,6 +69,10 @@ onMounted(async () => {
 /** 状态音效的说明（收进问号角标）：三种提示音的语义 + 换音频的操作指引，都是解释不是读数。 */
 const soundHint =
   '红灯 / 黄灯 / 完成绿闪各播一段提示音；绿常亮不发声，绿闪落成黄常亮也不重复响。换音频：把安装路径下 data/bgm 里的 goError.mp3 / goWarn.mp3 / goSucc.mp3 覆盖掉（重启后生效）。'
+
+/** 「隐藏无提示词的会话」的说明（收进问号角标）：滤掉的是哪几盏灯、什么时候照常出现。 */
+const hidePromptlessHint =
+  '开启后，还没采到用户提问的会话不占灯、不进 +N 折叠清单、也不播提示音；它的第一条提问一到就照常亮灯。适合只想让「真在跑活的那几个」占窗口的场景。'
 
 /** token 单位选项；`tokens` 显示原始计数，`m_tokens` 显示百万。 */
 const tokenUnitOptions: { value: TokenUnit; label: string }[] = [
@@ -122,12 +128,13 @@ watch(
     proxyResolverInput.value = value.proxy_resolver
     maxCellsIndex.value = indexForCells(value.max_cells)
     soundEnabledInput.value = value.sound_enabled
+    hidePromptlessInput.value = value.hide_sessions_without_prompt
   },
   { immediate: true }
 )
 
 /**
- * 「恢复默认」是否无事可做：本页六个字段已经全在默认值上。
+ * 「恢复默认」是否无事可做：本页七个字段已经全在默认值上。
  * 此时把钮置灰 —— 留一个点了没反应的钮等于又一个「按钮点不动」。
  */
 const atDefaults = computed(() => {
@@ -139,7 +146,8 @@ const atDefaults = computed(() => {
     s.token_unit === d.token_unit &&
     s.proxy_resolver === d.proxy_resolver &&
     s.max_cells === d.max_cells &&
-    s.sound_enabled === d.sound_enabled
+    s.sound_enabled === d.sound_enabled &&
+    s.hide_sessions_without_prompt === d.hide_sessions_without_prompt
   )
 })
 
@@ -207,9 +215,24 @@ async function updateSoundEnabled() {
 }
 
 /**
- * 把本页六个字段写回默认值并落盘。
+ * 更新「隐藏无提示词的会话」开关（灯 / 折叠清单 / 格子需求都按本字段取数）；失败时退回已知值。
  *
- * 只传这六个键：`updateModuleSettings` 是模块层浅合并，`log` 等不在本页的键原样保留。
+ * 只写这一个键：外壳的 `updateModuleSettings` 是模块层浅合并，同块里的别的字段原样保留。
+ */
+async function updateHidePromptless() {
+  try {
+    await modules.updateModuleSettings(AGENT_STATUS_MODULE_ID, {
+      hide_sessions_without_prompt: hidePromptlessInput.value,
+    })
+  } catch {
+    hidePromptlessInput.value = settings.value.hide_sessions_without_prompt
+  }
+}
+
+/**
+ * 把本页七个字段写回默认值并落盘。
+ *
+ * 只传这七个键：`updateModuleSettings` 是模块层浅合并，`log` 等不在本页的键原样保留。
  * 输入框不回退本地值 —— 成功时配置事件会把新值经 `watch(settings)` 灌回来，失败时盘上本来就没变。
  */
 async function restoreDefaults() {
@@ -222,6 +245,7 @@ async function restoreDefaults() {
       proxy_resolver: d.proxy_resolver,
       max_cells: d.max_cells,
       sound_enabled: d.sound_enabled,
+      hide_sessions_without_prompt: d.hide_sessions_without_prompt,
     })
   } catch {
     // 写失败时盘上还是原值，输入框也没有本地改动要回退；store 已经 warn 过，这里不再重复。
@@ -302,7 +326,7 @@ async function restoreDefaults() {
       </SettingsField>
     </section>
 
-    <!-- 右卡 = 窗口与声音两行（原先的「窗口格子」「状态音效」两张卡合并；都不带卡头）。 -->
+    <!-- 右卡 = 窗口与声音三行（原先的「窗口格子」「状态音效」两张卡合并；都不带卡头）。 -->
     <section class="ufo-card module-settings">
       <!-- 窗口格子：滑块贴右；「最多 N 盏灯」是刻度形状读不出的结论（3×3 要换算成盏数），走 state 常驻标题下面。 -->
       <SettingsField
@@ -320,6 +344,18 @@ async function restoreDefaults() {
           aria-label="最多显示几盏灯"
           :aria-value-text="`${currentMaxCells} 盏灯`"
           @change="updateMaxCells"
+        />
+      </SettingsField>
+
+      <!--
+        隐藏无提示词的会话：管的还是「这块窗上有几盏灯」，所以紧挨着「窗口格子」放。
+        「不占灯」的连带后果（不进折叠清单、不播音效）是解释，收进问号，行内不常驻灰字。
+      -->
+      <SettingsField label="隐藏无提示词的会话" :hint="hidePromptlessHint">
+        <BaseSwitch
+          v-model="hidePromptlessInput"
+          aria-label="隐藏无提示词的会话"
+          @change="updateHidePromptless"
         />
       </SettingsField>
 

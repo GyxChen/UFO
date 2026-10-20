@@ -89,6 +89,17 @@ export function colorForSession(session: SessionSnapshot): StatusColor {
 }
 
 /**
+ * 这一轮是否已经采到用户的提问文本（`null` 与全空白都算没采到）。
+ *
+ * 「隐藏无提示词的会话」那个开关的判据（见 `settings.hide_sessions_without_prompt`）。
+ * 空白串也判 false：hook 侧对空提问给 None，但旧 hook 二进制 / 未采到的会话仍可能带空串过来，
+ * 不该为它多亮一盏点开什么内容都没有的灯。
+ */
+export function hasPromptText(session: SessionSnapshot): boolean {
+  return typeof session.prompt === 'string' && session.prompt.trim() !== ''
+}
+
+/**
  * 会话阶段的中文短标签。
  *
  * 只给**溢出格的折叠清单**用：那里一行要同时读「阶段 + 提问」，英文枚举（`waiting`）在成段的行里

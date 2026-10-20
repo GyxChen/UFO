@@ -5,11 +5,14 @@ import { listen } from '@tauri-apps/api/event'
 import {
   colorForSession,
   getAgentStatusSnapshot,
+  hasPromptText,
   listenToAgentStatus,
   type SessionSnapshot,
   type StatusColor,
   type StatusSnapshot,
 } from '../lib/agent-status'
+import { agentStatusSettings } from '../settings'
+import { useFloatingModulesStore } from '@/stores/floatingModules'
 import { buildMockStatusSnapshot, mockSessionCount, mockSessionsFlash, shouldInjectMockSessions } from '../lib/mock'
 
 let stopListener: (() => void) | undefined
@@ -25,6 +28,18 @@ export const useAgentStatusStore = defineStore('agent-status', {
 
   getters: {
     sessions: (state): SessionSnapshot[] => state.snapshot?.sessions ?? [],
+    /**
+     * 灯上可见的会话：按本组件的 `hide_sessions_without_prompt` 滤掉还没采到提问的那些。
+     *
+     * 过滤口径放在 store 而不是视图里：悬浮窗（灯、`+N` 环、格子需求）与提示窗（折叠清单、
+     * 卡片尺寸、`hasContent`）是**两个窗口**，任何一侧漏跟就会出现「环说还有 3 个、清单只列 1 行」。
+     * ⚠️ 会话记录面板用的是原始 `sessions`：被灯过滤掉的会话仍是真实会话，在那边显示成「已结束」是假报。
+     */
+    lightSessions(state): SessionSnapshot[] {
+      const sessions = state.snapshot?.sessions ?? []
+      if (!agentStatusSettings(useFloatingModulesStore().config).hide_sessions_without_prompt) return sessions
+      return sessions.filter(hasPromptText)
+    },
     sessionColor: () => (session: SessionSnapshot): StatusColor => colorForSession(session),
     hasSessions: (state) => (state.snapshot?.sessions.length ?? 0) > 0,
   },

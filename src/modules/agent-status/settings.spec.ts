@@ -47,6 +47,7 @@ describe('agentStatusSettings', () => {
           proxy_resolver: 'cc-switch',
           max_cells: 6,
           sound_enabled: false,
+          hide_sessions_without_prompt: true,
         })
       )
     ).toEqual({
@@ -56,6 +57,7 @@ describe('agentStatusSettings', () => {
       proxy_resolver: 'cc-switch',
       max_cells: 6,
       sound_enabled: false,
+      hide_sessions_without_prompt: true,
       // 配置块里没有 log = 没人打开过开关 → 整块回落默认（默认关）。
       log: DEFAULT_LOG_SETTINGS,
     })
@@ -114,6 +116,19 @@ describe('agentStatusSettings', () => {
     expect(agentStatusSettings(configWith({ sound_enabled: 'false' })).sound_enabled).toBe(true)
     expect(agentStatusSettings(configWith({ sound_enabled: true })).sound_enabled).toBe(true)
     expect(agentStatusSettings(configWith({ sound_enabled: false })).sound_enabled).toBe(false)
+  })
+
+  it('只在明确打开时才过滤无提示词的会话', () => {
+    // 默认关：被过滤掉的是「真实存在但还没提问」的会话 —— 抹灯的后果比多一盏灯严重，
+    // 所以缺字段 / 写错类型都回落关，不许由坏配置猜出「用户想少几盏灯」。
+    expect(DEFAULT_AGENT_STATUS_SETTINGS.hide_sessions_without_prompt).toBe(false)
+    expect(agentStatusSettings(configWith({})).hide_sessions_without_prompt).toBe(false)
+    expect(agentStatusSettings(configWith({ hide_sessions_without_prompt: 'true' })).hide_sessions_without_prompt).toBe(
+      false
+    )
+    expect(agentStatusSettings(configWith({ hide_sessions_without_prompt: true })).hide_sessions_without_prompt).toBe(
+      true
+    )
   })
 
   it('clamps out-of-range values', () => {

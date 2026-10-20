@@ -35,7 +35,10 @@ const demand = computed(() => agentStatusDemand(props.layoutMode))
 const cellBudget = computed(() => Math.min(demand.value, moduleApi?.allocatedCells.value ?? demand.value))
 const grid = computed(() => cellsGrid(props.layoutMode, cellBudget.value))
 // 超出容量时留出最后一格显示 +N（`hidden` = 被折叠的会话，占比环与悬停清单共用同一份）。
-const partitioned = computed(() => partitionIndicatorSessions(store.sessions, props.layoutMode, cellBudget.value))
+// 取 `lightSessions`：开了「隐藏无提示词的会话」时，被隐藏的那些根本不参与分格，不占 `+N`、也不撑窗口。
+const partitioned = computed(() =>
+  partitionIndicatorSessions(store.lightSessions, props.layoutMode, cellBudget.value)
+)
 const gridStyle = computed(() => ({
   gridTemplateColumns: `repeat(${grid.value.cols}, minmax(0, 1fr))`,
   gridTemplateRows: `repeat(${grid.value.rows}, minmax(0, 1fr))`,
@@ -106,13 +109,15 @@ const soundEnabled = computed(() => agentStatusSettings(moduleSettings.config).s
  *
  * 初值取**挂载那一刻**的灯：窗口刚起来 / 模块刚被启用时，已有灯不算「刚跳色」，
  * 不该补一串音效出来（这正是 `immediate: true` 首跑静默的原因）。
+ * 基线与响音都取 `lightSessions`：被「隐藏无提示词的会话」滤掉的那批不参与跳色 ——
+ * 屏上没有这盏灯却为它响一声，只会变成一个找不到来源的噪音。
  */
-let lightClasses: Map<string, LightClass> = lightClassesOf(store.sessions)
+let lightClasses: Map<string, LightClass> = lightClassesOf(store.lightSessions)
 
 watch(
   () => store.snapshot,
-  snapshot => {
-    const next = lightClassesOf(snapshot?.sessions ?? [])
+  () => {
+    const next = lightClassesOf(store.lightSessions)
     // ⚠️ 关掉开关时也要推进基线：否则重新打开会把关闭期间的变化一次性补响。
     if (soundEnabled.value) {
       for (const sound of transitionsBetween(lightClasses, next)) playLightSound(sound)

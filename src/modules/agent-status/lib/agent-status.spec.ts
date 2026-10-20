@@ -4,6 +4,7 @@ import {
   displayEndpoint,
   formatTokenCount,
   formatTokenMillions,
+  hasPromptText,
   isStatusSnapshot,
   tokenTotal,
   type SessionSnapshot,
@@ -77,6 +78,21 @@ describe('colorForSession', () => {
       const color = colorForSession(session(phase))
       expect(['green', 'yellow', 'red']).toContain(color)
     }
+  })
+})
+
+describe('hasPromptText', () => {
+  it('null 与全空白都算「还没采到提问」', () => {
+    // 「隐藏无提示词的会话」那个开关的判据：这两种都得是 false，否则空串会留下一盏点开没内容的灯。
+    expect(hasPromptText(session('running'))).toBe(false)
+    expect(hasPromptText(session('running', { prompt: '   ' }))).toBe(false)
+    expect(hasPromptText(session('running', { prompt: '\n\t ' }))).toBe(false)
+  })
+
+  it('有正文才算采到', () => {
+    expect(hasPromptText(session('running', { prompt: '帮我改个 bug' }))).toBe(true)
+    // 前后带空白但有正文：照算采到（灯该亮）。
+    expect(hasPromptText(session('running', { prompt: '  总结一下  ' }))).toBe(true)
   })
 })
 

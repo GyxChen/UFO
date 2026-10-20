@@ -48,9 +48,9 @@ const flowResults = useFlowResultsStore()
 // 外壳的主题 store：平台图标按档取对应的那份 svg。
 const theme = useThemeStore()
 
-/** 当前悬停的会话；目标已从快照消失（retention 移除）时为 null。 */
+/** 当前悬停的会话；目标已从快照消失（retention 移除）或被过滤掉时为 null。 */
 const session = computed<SessionSnapshot | null>(
-  () => store.sessions.find(item => item.key === props.target.key) ?? null
+  () => store.lightSessions.find(item => item.key === props.target.key) ?? null
 )
 
 /**
@@ -58,9 +58,9 @@ const session = computed<SessionSnapshot | null>(
  * 普通会话悬停时解析失败 → null，走下面的单会话分支。
  *
  * 折叠清单是**现算**的，不用悬停那一刻的旧数据：形态与格子数由 key 带过来，
- * 会话列表来自本窗口订阅的同一份快照，因此与屏上那块环永远同源。
+ * 会话列表取自本窗口订阅的同一份快照并按同一开关过滤，因此与屏上那块环永远同源。
  */
-const overflowList = computed(() => overflowListFor(props.target.key, store.sessions))
+const overflowList = computed(() => overflowListFor(props.target.key, store.lightSessions))
 
 /** 折叠会话（非溢出模式时为空数组，模板不必再判空）。 */
 const hiddenSessions = computed(() => overflowList.value ?? [])
