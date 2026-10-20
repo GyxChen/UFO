@@ -39,6 +39,7 @@ const tauri = vi.hoisted(() => {
     outerSize: vi.fn(async () => new MockPhysicalSize(300, 260)),
     setSize: vi.fn(async () => undefined),
     setPosition: vi.fn(async () => undefined),
+    setAlwaysOnTop: vi.fn(async (_onTop: boolean) => undefined),
     show: vi.fn(async () => undefined),
     hide: vi.fn(async () => undefined),
   }
@@ -163,6 +164,7 @@ beforeEach(() => {
   tauri.currentWindow.outerSize.mockResolvedValue(new tauri.PhysicalSize(300, 260))
   tauri.currentWindow.setSize.mockResolvedValue(undefined)
   tauri.currentWindow.setPosition.mockResolvedValue(undefined)
+  tauri.currentWindow.setAlwaysOnTop.mockResolvedValue(undefined)
   tauri.currentWindow.show.mockResolvedValue(undefined)
   tauri.currentWindow.hide.mockResolvedValue(undefined)
   tauri.emitTo.mockResolvedValue(undefined)
@@ -268,6 +270,8 @@ describe('TooltipWindow transitions', () => {
     expect(tauri.currentWindow.show).not.toHaveBeenCalled()
     expect(tauri.currentWindow.hide).toHaveBeenCalledTimes(1)
     expect(tauri.invoke).toHaveBeenCalledWith('set_tooltip_interactive', { interactive: false })
+    // 收起那一路不该补置顶（白费一次窗口操作），失去代次的旧请求也不该抢着补。
+    expect(tauri.currentWindow.setAlwaysOnTop).not.toHaveBeenCalled()
   })
 
   it('drops show A when show B arrives before A commits', async () => {
@@ -287,6 +291,8 @@ describe('TooltipWindow transitions', () => {
     expect(tauri.currentWindow.setPosition).toHaveBeenCalledTimes(1)
     expect(tauri.currentWindow.show).toHaveBeenCalledTimes(1)
     expect(tauri.invoke).toHaveBeenCalledWith('set_tooltip_interactive', { interactive: true })
+    // 补置顶同理：只有 B 那一轮（先关再开两次），A 不能在失去代次后还去挪 z 序。
+    expect(tauri.currentWindow.setAlwaysOnTop).toHaveBeenCalledTimes(2)
   })
 
   it('commits a show only after positioning and interaction are ready', async () => {
@@ -301,6 +307,50 @@ describe('TooltipWindow transitions', () => {
     const showOrder = tauri.currentWindow.show.mock.invocationCallOrder[0]!
     expect(showOrder).toBeGreaterThan(interactiveOrder)
     expect(showOrder).toBeGreaterThan(positionOrder)
+  })
+
+  /**
+   * 弹出前要把窗口重新插回 topmost 带的最前，而且必须先关再开。
+   *
+   * 置顶只在建窗时下发过一次：tao 只在 `ALWAYS_ON_TOP` 标志**发生变化**时才发 `SetWindowPos(HWND_TOPMOST)`
+   * （标志从建窗起恒为 true，所以单发「开」是空操作），而 `show()` 只是 ShowWindow、这扇窗又不可激活，
+   * 抬不动次序。不补的话，任何后来冒出来的置顶窗都会永久压在卡上面 —— 就是「用一段时间后不置顶」的成因。
+   */
+  it('re-pins into the topmost band right before showing', async () => {
+    await mountTooltip()
+
+    emitHover(hoverPayload(1, true))
+    await flushPromises()
+
+    const repin = tauri.currentWindow.setAlwaysOnTop
+    expect(repin.mock.calls.map(([onTop]) => onTop), '补置顶必须是先关再开').toEqual([false, true])
+    // 「开」那一次要排在 show 之前：show 之后才补，卡会先按旧次序露一帧。
+    const repinOrder = repin.mock.invocationCallOrder[1]!
+    const showOrder = tauri.currentWindow.show.mock.invocationCallOrder[0]!
+    expect(showOrder, '补置顶没排在 show 之前').toBeGreaterThan(repinOrder)
+  })
+
+  /**
+   * 补置顶也是一次 await，回来之后照样要复检代次。
+   *
+   * 这条锁的是「在 `present()` 里插新 await 却忘了跟着复检」：A 停在补置顶期间被 B 顶掉，
+   * A 恢复后仍不许把卡 show 出去（2ae77be 修的就是这一类）。
+   */
+  it('drops a show that goes stale while the re-pin is in flight', async () => {
+    const repin = deferred<undefined>()
+    tauri.currentWindow.setAlwaysOnTop.mockImplementationOnce(() => repin.promise)
+
+    await mountTooltip()
+    emitHover(hoverPayload(1, true, 'a'))
+    await flushPromises()
+
+    emitHover(hoverPayload(2, true, 'b'))
+    await flushPromises()
+    repin.resolve(undefined)
+    await flushPromises()
+
+    // A 停在补置顶里时被 B 顶掉，恢复后 A 那一路只许把补置顶收尾，不许再 show。
+    expect(tauri.currentWindow.show).toHaveBeenCalledTimes(1)
   })
 
   /**

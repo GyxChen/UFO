@@ -547,6 +547,7 @@ head + Endpoint + token + 4 个拓展字段 + 刷新标注 + 提问 1 行 ≈ 23
 
 - 拖拽 / 点击 / 贴边重算时必须 `dismissTooltip()`：`startDragging()` 之后指针交给系统，`pointerleave` 可能不再触发。
 - 悬停目标消失（数据被清）时，`hasContent(target)` 返回 false → 不弹 / 自动收起。
+- `present()` 里 `show()` **之前**必须补一次置顶（`repinTopmost`）：`alwaysOnTop` 只在建窗时下发过一次，而这扇窗不可激活、`show()` 与改尺寸改位置都抬不动 z 序，于是任何后来冒出来的置顶窗都会永久压在卡上面。为什么必须先关再开、为什么不许拿 `isAlwaysOnTop()` 当门控，唯一落点在 `src/lib/window.ts` 的 `repinTopmost()` 注释；`hide()` 那一路不补。
 
 ---
 
@@ -813,7 +814,7 @@ pub fn config_hook() -> ModuleConfigHook { Box::new(|app, config| { … }) }
 |---|---|---|
 | `floating` | 悬浮窗 | 在 conf 声明；初始 45×45（= 默认一格；读到配置后按 `cell_px` 重算）、transparent、alwaysOnTop、不可缩放 |
 | `main` | 设置主窗 | 在 conf 声明；1000×750、`visible: false`、自绘标题栏、关闭 = 隐藏到托盘 |
-| `tooltip` | 悬停信息卡 | 在 conf 声明；300×260、`visible: false`、`focusable: false`、点击穿透 |
+| `tooltip` | 悬停信息卡 | 在 conf 声明；300×260、`visible: false`、`focusable: false`、alwaysOnTop、点击穿透 |
 | `script-editor` | 整窗编辑流程脚本 | **按需建、关窗即销毁**；900×640（最小 560×340）、`decorations: false`、自绘标题栏 |
 | `status-log` | 转灯日志完整链路 | 同上；1160×720（最小 760×420） |
 | `plugin-log` | 某个组件包的完整调用流水 | 同上；1160×720（最小 760×420） |

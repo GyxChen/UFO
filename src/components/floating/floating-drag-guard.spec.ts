@@ -9,13 +9,15 @@
  * ⚠️ `-webkit-user-drag` **不继承**：只写在 `.floating-launcher` 上等于没写，必须带上后代选择器。
  *
  * 第二件事：拖完要把置顶补回来，而且只能在**松手且贴边落定之后**补。为什么是这个时机、为什么必须先关
- * 再开，唯一落点写在 `FloatingWindow.vue` 的 `repinTopmost()` 注释上，这里只锁调用点确实挂在那儿。
+ * 再开，唯一落点写在 `src/lib/window.ts` 的 `repinTopmost()` 注释上（悬浮窗与提示窗共用这一份），
+ * 这里只锁悬浮窗的调用点确实挂在那儿、以及那份实现本身没被改坏。
  * 补置顶走的 IPC 还要 capability 授权，漏授权同样是静默不生效。
  */
 import { describe, expect, it } from 'vitest'
 import css from '../../assets/main.css?raw'
 import capability from '../../../src-tauri/capabilities/default.json?raw'
 import shell from './FloatingWindow.vue?raw'
+import windowLib from '../../lib/window.ts?raw'
 
 /** 那条护栏规则的选择器串（父 + 后代）。 */
 const GUARD_SELECTOR = String.raw`\.floating-launcher\s*,\s*\.floating-launcher\s+\*`
@@ -33,7 +35,7 @@ describe('悬浮外壳拖动手势护栏', () => {
 describe('拖完补置顶的护栏', () => {
   it('re-pins after the snap settles, not when the drag starts', () => {
     const snap = shell.indexOf('void snapWindow()')
-    const repin = shell.indexOf('.then(repinTopmost)')
+    const repin = shell.indexOf('.then(() => repinTopmost(window))')
 
     expect(snap, '贴边重算的调用点找不到了').toBeGreaterThan(-1)
     expect(repin, '没有补置顶，或没挂在贴边重算之后').toBeGreaterThan(snap)
@@ -52,15 +54,16 @@ describe('拖完补置顶的护栏', () => {
   })
 
   it('toggles off then on, because a bare set-true is a no-op against tao flag diff', () => {
-    const off = shell.indexOf('setAlwaysOnTop(false)')
-    const on = shell.indexOf('setAlwaysOnTop(true)')
+    const off = windowLib.indexOf('setAlwaysOnTop(false)')
+    const on = windowLib.indexOf('setAlwaysOnTop(true)')
 
-    expect(off, '拖完没有补置顶').toBeGreaterThan(-1)
+    expect(off, '补置顶没有先关').toBeGreaterThan(-1)
     // ⚠️ 顺序不能反：tao 只在标志发生变化时才下发 SetWindowPos，先开后关等于没补。
     expect(on, '补置顶缺了 setAlwaysOnTop(true)').toBeGreaterThan(off)
-    // 函数体里不许加 isAlwaysOnTop() 门控：它读的是 tao 的内部标志（样式位被系统清掉时仍为 true），
-    // 一当门控这里就变回空操作。只查函数体，注释里那个警告名字不算。
-    const body = shell.match(/function repinTopmost\(\)\s*\{[\s\S]*?\n\}/)?.[0] ?? ''
+    // 函数体里不许加 isAlwaysOnTop() 门控：它读的是 tao 的内部标志（带上次序丢了它照样报 true），
+    // 一当门控这里就变回空操作。只查函数体，上面注释里那个警告名字不算。
+    const body = windowLib.match(/export function repinTopmost\([\s\S]*?\n\}/)?.[0] ?? ''
+    expect(body, '共享的补置顶实现找不到了').not.toBe('')
     expect(body, '补置顶被 isAlwaysOnTop() 门控了').not.toContain('isAlwaysOnTop')
   })
 

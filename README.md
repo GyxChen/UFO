@@ -68,7 +68,8 @@
 
 ## 安装
 
-1. **装 UFO**：下载 `UFO_<版本>_x64_en-US.msi` 或 `UFO_<版本>_x64-setup.exe`（仓库的 Releases 页）。安装器会把安装
+1. **装 UFO**：从 [Releases](https://github.com/GyxChen/UFO/releases/latest) 下载 `UFO_<版本>_x64_en-US.msi`
+   或 `UFO_<版本>_x64-setup.exe`。安装器会把安装
    目录追加进**当前用户**的 PATH，裸命令 `ufo` 才存在；App 运行期不碰环境变量，卸载时那一条由安装器自己摘掉。
    ⚠️ 两种安装包别在同一台机器上混装，后装的那一个会踢掉先装的 PATH 条目。
 2. **重启你的 agent 宿主进程**（只新开一个终端不管用）。hook 由 agent 进程派生，环境块在进程启动那一刻复制一份，
@@ -153,8 +154,10 @@ pnpm check          # 更新 Cargo.lock
 pnpm tauri build    # 产物在 src-tauri/target/release/bundle/{msi,nsis}/
 ```
 
-`.github/workflows/` 里那几条流水线是模板带来的，仓库现在的远端在 Gitee，所以 push 不会触发它们；要么迁到
-GitHub，要么按上面的命令本地出包。
+远端在 GitHub（[GyxChen/UFO](https://github.com/GyxChen/UFO)），两个安装包都发在 Releases。`.github/workflows/`
+里 `test.yml` 与 `test-build.yml` 在推到 `main` 时跑；`release.yml` 只在 tag 形如 `v*.*.*` 时出包，
+而现有的 `1.0.1` 不带 `v` —— 那次的两个包是本地 `pnpm tauri build` 出来后手动传上去的。要让流水线接手发版，
+下一个 tag 写成 `v1.0.2`，或者把触发条件放宽。
 
 ## 文档地图
 

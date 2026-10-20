@@ -26,7 +26,7 @@ import {
   TOOLTIP_WINDOW_LABEL,
   type TooltipHoverPayload,
 } from '@/lib/tooltip'
-import { showMainWindow } from '@/lib/window'
+import { repinTopmost, showMainWindow } from '@/lib/window'
 import { useFloatingModulesStore } from '@/stores/floatingModules'
 import FloatingModuleHost from './FloatingModuleHost.vue'
 
@@ -231,22 +231,6 @@ async function onPointerMove(event: PointerEvent) {
 }
 
 /**
- * 把置顶补回来，只能在**松手且贴边重算落定之后**调用（现在挂在 `scheduleSnap` 的防抖回调尾部）。
- *
- * ⚠️ 不能跟在 `startDragging()` 后面：tao 的 `drag_window()` 只是 `PostMessageW(WM_NCLBUTTONDOWN)`
- * 就返回，await 到结果时原生移动循环还没开始，而清掉 `WS_EX_TOPMOST` 的是循环收尾 —— 补早了等于没补。
- * ⚠️ 必须先关再开：样式位被系统清了，tao 内部的 `ALWAYS_ON_TOP` 标志仍是 true，而它只在标志**变化**时
- * 才下发样式（`WindowState::apply_diff` 里 diff 为空直接 return），所以单发「开」是空操作。
- * 同一条理由也决定了**不许**拿 `isAlwaysOnTop()` 当门控：它读的就是那个恒为 true 的内部标志，一当门这里就成死代码。
- */
-function repinTopmost() {
-  void window
-    .setAlwaysOnTop(false)
-    .then(() => window.setAlwaysOnTop(true))
-    .catch(error => console.warn('failed to restore always-on-top after dragging', error))
-}
-
-/**
  * 点在某块组件上就打开那个组件的设置页，点空白处打开组件列表页。
  * 模块槽位的根节点带 `data-module-id`，所以这里不需要认识任何具体模块。
  */
@@ -372,13 +356,14 @@ function scheduleSnap() {
     if (dragging.value) {
       return
     }
-    // 贴边落定这一刻原生移动循环已经退出，顺手把置顶补回来（见 repinTopmost 的说明）。
-    // 排在 catch 之后：吸附成不成立与置顶是两件事，失败也要补。
+    // 置顶只能在**松手且贴边重算落定之后**补：tao 的 `drag_window()` 只是 `PostMessageW(WM_NCLBUTTONDOWN)` 就返回，
+    // await 到结果时原生移动循环还没开始，而清掉 `WS_EX_TOPMOST` 的是循环收尾 —— 补在 `startDragging()` 后面等于没补。
+    // 排在 catch 之后：吸附成不成立与置顶是两件事，失败也要补。（先关再开的理由在 `@/lib/window` 的 `repinTopmost`）
     void snapWindow()
       .catch(error => {
         console.error('failed to snap floating window', error)
       })
-      .then(repinTopmost)
+      .then(() => repinTopmost(window))
   }, 140)
 }
 

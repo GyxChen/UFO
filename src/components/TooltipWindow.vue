@@ -18,6 +18,7 @@ import type { FloatingModuleDefinition } from '@/lib/floating-modules'
 import { FLOATING_MODULE_DEFINITIONS } from '@/modules'
 import { pluginExtensions } from '@/lib/plugin-loader'
 import { pluginTooltipSizeOf, pluginTooltipSizes } from '@/lib/plugin-tooltip-size'
+import { repinTopmost } from '@/lib/window'
 import { useFloatingModulesStore } from '@/stores/floatingModules'
 
 /**
@@ -184,7 +185,7 @@ watch(
   }
 )
 
-/** 定位并显示提示窗；先 setPosition 再 show，避免在旧位置闪一下。 */
+/** 定位并显示提示窗：setPosition → 补置顶 → show，避免在旧位置闪一下、或按旧带上次序被别的置顶窗压住。 */
 async function present(request: PresentRequest) {
   if (!isPresentRequestCurrent(request)) return
   // 一登记这次展示就算「该有卡」：中途被更新的请求顶掉时，收起那一路照样要把窗口与穿透状态复位。
@@ -218,6 +219,10 @@ async function present(request: PresentRequest) {
   if (!isPresentRequestCurrent(request)) return
 
   await window.setPosition(new PhysicalPosition(position.x, position.y))
+  if (!isPresentRequestCurrent(request)) return
+
+  // 置顶只在建窗时下发过一次，show 之前把自己插回带上最前（为什么必须先关再开见 `@/lib/window` 的 `repinTopmost`）。
+  await repinTopmost(window)
   if (!isPresentRequestCurrent(request)) return
 
   await window.show()
