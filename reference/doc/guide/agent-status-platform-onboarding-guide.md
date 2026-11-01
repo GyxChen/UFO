@@ -122,7 +122,7 @@ UFO 内核只认 8 种语义（`AgentEventKind`，`status/model.rs`）。平台�
 
 | 状态 | hook 路径 | 日志采集路径 | UFO 的退化行为 |
 |---|---|---|---|
-| **Endpoint（`base_url`）** | ❌ 不从 payload 取 | ❌ 同左 | 从**平台自己的配置文件**读（Claude 读 `settings.json` 的 `env.ANTHROPIC_BASE_URL`，Codex 读 `config.toml` 的 `model_provider → base_url`），环境变量兜底。取不到就不显示 Endpoint 行 |
+| **Endpoint（`base_url`）** | ❌ 不从 payload 取 | ❌ 同左 | 从**平台自己的配置文件**读（Claude 读 `settings.json` 的 `env.ANTHROPIC_BASE_URL`，Codex 读 `config.toml` 的 `model_provider → base_url`，WorkBuddy 读 `~/.workbuddy-ai/settings.json` 的 `env.CODEBUDDY_BASE_URL`），环境变量兜底。取不到就不显示 Endpoint 行（WorkBuddy 例外：回落到身份常量，理由见 `../rule/agent-status-hooks.md`） |
 | 上游真实地址 | 可选 | 可选 | 经「代理解析器」反查（cc-switch 等），见 §8 第 7* 步 |
 | 模型 / 用量明细 | ❌ | 部分 | token 由 UFO 侧解析 transcript / 日志得到，平台不用报 |
 | `waiting_reason`（等人操作的原文理由） | 可选 | ❌ | 只有 payload 里带（如 Codex 审批理由）才显示；⚠️ **不要塞进 `prompt`**，那会覆盖用户真正的提问 |
@@ -205,7 +205,7 @@ $exe = "E:\workspace\AIProjects\ufo\src-tauri\target\debug\tauri-app.exe"
 | 4 | `status/compat/mod.rs` 的 `base_url_env_names` | 该平台的环境变量名 | 环境变量兜底失效，endpoint 恒空 |
 | 5 | `status/compat/claude.rs` 的 `provider_base_url` | 该平台的配置文件读取（哪个文件、哪个 key） | **编译失败** |
 | 6 | `proxy/mod.rs` 的 `AgentApp::from_provider` | 加一路映射 | **编译失败** |
-| 7\* | `proxy/ccswitch.rs` 的 `app_key` 与 `upstream_from_settings` | **仅当**该平台也被本地代理接管：两处各加一路，且必须复用同一份解析规则（`base_url_from_config_text`） | tooltip 停在 `127.0.0.1:<port>`，看不到真实上游 |
+| 7\* | `proxy/ccswitch.rs` 的 `app_key` 与 `upstream_from_settings` | **仅当**该平台也被本地代理接管：两处各加一路，且必须复用同一份解析规则（`base_url_from_config_text`）。⚠️ cc-switch 4.x 起上游由 `live-state.json` 的 `proxy_route` 决定，**不是** `is_current`（那是直连供应商），读法见 `../rule/agent-status-endpoint-flow.md` §2.1 | tooltip 停在 `127.0.0.1:<port>`，看不到真实上游 |
 | 8 | `src/modules/agent-status/lib/provider-registry.ts` | 前端展示名 + 深 / 浅两档图标，加一行 | 图标缺失、退化成首字符徽标 —— **灯仍然正常亮**（§10） |
 
 内核（`kernel.rs`）**零改动**：它只认 kind，不认平台词汇。
@@ -228,7 +228,7 @@ fn adapt(&self, payload: &Value, ctx: &AdaptContext<'_>) -> Result<Option<Adapte
 
 `status/compat/` 对外只有两样东西：`HookAdapter` trait 与 `adapter_for(provider)` 注册表（表 T3 的第 3 步）。除此之外，目录内的分工是硬约定：
 
-- `claude.rs` / `codex.rs` / `qoder.rs` **互不引用**，各自独占自己平台的全部知识：字段别名表、事件名表、`base_url` 来源、提问的提取与裁剪、子代理 `agent_id` 的判定。⚠️ **共用一张表 = 改一个平台会静默带偏另一个平台的灯** —— 三家的事件名与注入模板恰好长得都不一样，这种回归一旦种下极难复现。
+- `claude.rs` / `codex.rs` / `qoder.rs` / `workbuddy.rs` **互不引用**，各自独占自己平台的全部知识：字段别名表、事件名表、`base_url` 来源、提问的提取与裁剪、子代理 `agent_id` 的判定。⚠️ **共用一张表 = 改一个平台会静默带偏另一个平台的灯** —— 几家的事件名与注入模板恰好长得都不一样（WorkBuddy 与 Claude 甚至同源到事件名几乎一致），这种回归一旦种下极难复现。
 - `compat/mod.rs` 只放**与平台无关**的通用工具：多别名取值、事件名归一化（`normalize_event_name`）、未知事件兜底（`fallback_kind`）、错误短路判定（`error_code` / `outcome`）、裁剪额度、`agent_id` / `transcript_path` 提取，以及下面那个提问标签引擎（`apply_tag_rules` / `build_tag_rules`）。
 - 一段代码该写在哪儿，只问一句：**它知不知道自己是哪个平台？** 知道就留在 `<platform>.rs`，不知道才配进 `mod.rs`。
 
@@ -240,11 +240,12 @@ fn adapt(&self, payload: &Value, ctx: &AdaptContext<'_>) -> Result<Option<Adapte
 |---|---|---|
 | Claude | `drop` —— 删标签连同内文（`<system-reminder>` / `<ide_opened_file>` 等） | 那些是平台注入的上下文，用户一个字都没说过 |
 | Qoder | `extract` —— **只留**标签内的正文（`<untrusted_objective>`） | `/goal` 那一轮整段被换成 3282 字的 harness 模板，用户真正的目标只在标签里；按 `drop` 处理会连着正文一起删掉 |
+| WorkBuddy | `drop` —— 与 Claude 同方向（正文前挂着 `<system-reminder data-role="user-context">`） | 引擎同源、注入形态同形，但**规则表仍各写一份**：哪天某家改了模板，改它不会动到另一家 |
 
 ⚠️ **方向拿错等于把用户的正文一起丢**（该 `drop` 的配成 `extract`，或反过来），症状是「提问从此不再更新」这种最难查的静默失效。接新平台时先抓几条真实 `UserPromptSubmit` payload 再决定方向，别照抄别家。
 
 - **扫描与边界只有一份**（`compat/mod.rs` 的 `apply_tag_rules`）：成对标签、自闭合、未闭合、多字节安全、同名前缀不误命中 —— 这些不认识平台，也**不该**在各适配器里重复实现。
-- **规则表与配置一平台一份**：`claude.rs::tag_rules()` 读 `UFO_TAG_RULES_CLAUDE`（默认清一色 `drop`），`qoder.rs::tag_rules()` 读 `UFO_TAG_RULES_QODER`（默认 `untrusted_objective:extract`）。语法是逗号分隔的 `name` / `name:drop` / `name:extract`（`name` 不带动作默认 `drop`，会剥掉误写的尖括号；非法项**整项丢弃**、不影响其它项）；值为空或整表都非法时回落到**该文件自己的** `DEFAULT_TAG_RULES`。改一家动不到另一家的行为。
+- **规则表与配置一平台一份**：`claude.rs::tag_rules()` 读 `UFO_TAG_RULES_CLAUDE`（默认清一色 `drop`），`qoder.rs::tag_rules()` 读 `UFO_TAG_RULES_QODER`（默认 `untrusted_objective:extract`），`workbuddy.rs::tag_rules()` 读 `UFO_TAG_RULES_WORKBUDDY`（默认清一色 `drop`）。语法是逗号分隔的 `name` / `name:drop` / `name:extract`（`name` 不带动作默认 `drop`，会剥掉误写的尖括号；非法项**整项丢弃**、不影响其它项）；值为空或整表都非法时回落到**该文件自己的** `DEFAULT_TAG_RULES`。改一家动不到另一家的行为。
 - ⚠️ 两个键都由 `src-tauri/build.rs` **构建期**注入（`option_env!` → `cargo:rustc-env`）：hook 进程的 cwd 是被监测 agent 的项目目录，运行时读不到仓库的 `.env`，所以**改完 `.env` 必须重新构建**才生效。
 - ⚠️ Qoder 那条 `extract` 规则额外带一道**命中门槛**（`TagRule.when_prefix`）：「文本以 `A goal has been set.` 开头才生效」。门槛写在 `compat/qoder.rs` 里而**写不进环境变量** —— 环境变量只表达得出 `name:action`，表达不出条件。没有门槛，普通提问会被判成「无正文」，提问从此不再更新。
 
@@ -278,6 +279,8 @@ payload 实录、门槛落空后的两层回落与「哪一轮被裁剪了多少
 const PROVIDER_REGISTRY: Record<string, ProviderMeta> = {
   claude: { label: 'Claude', icon: claudeIcon, iconLight: claudeIcon },
   codex:  { label: 'Codex',  icon: codexIcon,  iconLight: codexIconLight },
+  qoder:  { label: 'Qoder',  icon: qoderIcon,  iconLight: qoderIconLight },
+  workbuddy: { label: 'WorkBuddy', icon: workbuddyIcon, iconLight: workbuddyIcon },
 }
 ```
 
@@ -355,7 +358,7 @@ rg -n "light_for_kind" src-tauri/src
 
 **相关文档**（路径相对本文件所在的 `reference/doc/guide/`）：
 
-- `../rule/agent-status-hooks.md` —— 已接入平台（Claude / Codex / Qoder）的 payload 实录、Codex 的 rollout 读法、指示灯语义与子代理红线
+- `../rule/agent-status-hooks.md` —— 已接入平台（Claude / Codex / Qoder / WorkBuddy）的 payload 实录、Codex 的 rollout 读法、指示灯语义与子代理红线
 - `../rule/agent-status-session-data.md` —— token / `base_url` / `prompt` 的采集链路、代理解析器、会话存档
 - `../rule/agent-status-endpoint-flow.md` —— 信息卡拓展与 QuickJS 流程脚本沙盒
 - `../rule/visual-style.md` —— 视觉 token 与主窗/悬浮窗版面约定

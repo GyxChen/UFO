@@ -8,6 +8,7 @@ pub enum Provider {
     Claude,
     Codex,
     Qoder,
+    Workbuddy,
 }
 
 impl Provider {
@@ -16,11 +17,15 @@ impl Provider {
             "claude" | "claude-code" => Some(Self::Claude),
             "codex" | "codex-cli" => Some(Self::Codex),
             "qoder" | "qoder-cli" => Some(Self::Qoder),
+            // WorkBuddy 桌面端（引擎是 CodeBuddy）：hook 配置写在 `~/.workbuddy-ai/settings.json`。
+            // 别名只收产品名本身 —— 引擎名 `codebuddy` 刻意不认，避免把独立 CLI 的会话
+            // 混进桌面端这盏灯（两者的会话目录与端点都可能不同）。
+            "workbuddy" | "workbuddy-ai" => Some(Self::Workbuddy),
             _ => None,
         }
     }
 
-    /// provider 的稳定字符串写法（`"claude"` / `"codex"` / `"qoder"`）。
+    /// provider 的稳定字符串写法（`"claude"` / `"codex"` / `"qoder"` / `"workbuddy"`）。
     ///
     /// 会话 key、存档表里的 `provider` 列都用它，避免各处各写一份 match。
     pub fn as_str(&self) -> &'static str {
@@ -28,6 +33,7 @@ impl Provider {
             Provider::Claude => "claude",
             Provider::Codex => "codex",
             Provider::Qoder => "qoder",
+            Provider::Workbuddy => "workbuddy",
         }
     }
 
@@ -37,6 +43,10 @@ impl Provider {
     /// 与同一套目录布局（`<项目>/<session-id>.jsonl` + `<session-id>/subagents/*.jsonl`），
     /// 所以 token 统计复用同一个解析器，不必另写一套。
     /// Codex 的会话是 rollout 文件、格式不同，由 `codex_rollout` 自己读，**不得**登记进来。
+    /// WorkBuddy 的会话日志同样不是这套结构：顶层 `type` 是 `message` / `reasoning` /
+    /// `function_call` / `function_call_result`，`providerData` 里只有模型名，**没有任何
+    /// token 数值**（实测）。硬塞进 `TokenTracker` 只会解析出 0，不如不登记 —— token 行
+    /// 自然不显示，这属于已知降级，见 `reference/doc/rule/agent-status-hooks.md`。
     pub fn uses_claude_transcript(&self) -> bool {
         matches!(self, Provider::Claude | Provider::Qoder)
     }
@@ -305,6 +315,9 @@ mod tests {
         assert_eq!(Provider::parse("qoder"), Some(Provider::Qoder));
         assert_eq!(Provider::parse("qoder-cli"), Some(Provider::Qoder));
         assert_eq!(Provider::parse("QODER"), Some(Provider::Qoder));
+        assert_eq!(Provider::parse("workbuddy"), Some(Provider::Workbuddy));
+        assert_eq!(Provider::parse("workbuddy-ai"), Some(Provider::Workbuddy));
+        assert_eq!(Provider::parse("WorkBuddy"), Some(Provider::Workbuddy));
     }
 
     #[test]
@@ -312,6 +325,8 @@ mod tests {
         assert_eq!(Provider::parse("unknown"), None);
         assert_eq!(Provider::parse(""), None);
         assert_eq!(Provider::parse("gpt"), None);
+        // 引擎名刻意不认：WorkBuddy 桌面端与独立 codebuddy CLI 是两盏灯。
+        assert_eq!(Provider::parse("codebuddy"), None);
     }
 
     #[test]
@@ -319,6 +334,7 @@ mod tests {
         assert_eq!(session_key(Provider::Claude, "abc"), "claude:abc");
         assert_eq!(session_key(Provider::Codex, "abc"), "codex:abc");
         assert_eq!(session_key(Provider::Qoder, "abc"), "qoder:abc");
+        assert_eq!(session_key(Provider::Workbuddy, "abc"), "workbuddy:abc");
     }
 
     #[test]
@@ -327,6 +343,8 @@ mod tests {
         assert!(Provider::Claude.uses_claude_transcript());
         assert!(Provider::Qoder.uses_claude_transcript());
         assert!(!Provider::Codex.uses_claude_transcript());
+        // WorkBuddy 的日志是自家结构、且不带 token 数值：不登记，token 行自然不显示。
+        assert!(!Provider::Workbuddy.uses_claude_transcript());
     }
 
     #[test]

@@ -13,7 +13,7 @@
 
 </div>
 
-你让 Claude Code / Codex / Qoder 去办一件事，然后切去别的地方干活。UFO 把它现在的状态亮在屏幕角上，
+你让 Claude Code / Codex / Qoder / WorkBuddy 去办一件事，然后切去别的地方干活。UFO 把它现在的状态亮在屏幕角上，
 不用你回去刷页面猜。
 
 ## 目录
@@ -61,6 +61,7 @@
 | --- | --- | --- |
 | Claude Code | 全量 hook 事件 | 覆盖最完整，含子代理与授权等待 |
 | Qoder | 全量 hook 事件 | CLI 与 IDE 共用一份配置，配一次两边都亮 |
+| WorkBuddy | 全量 hook 事件 | 桌面端（引擎是 CodeBuddy），配置写在 `~/.workbuddy-ai/settings.json` 的 `hooks` 块；会话日志不带 token 数值，用量行不显示 |
 | Codex | 以后端 rollout 日志为主 | hook 只配 `PermissionRequest` 一个事件，多配等于白花 |
 
 没登记过的平台也不会哑：注册表读不到就退回「原始平台名 + 首字符徽标」照样出灯。接入新平台的改动清单与验收

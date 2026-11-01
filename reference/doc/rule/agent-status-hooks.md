@@ -1,12 +1,12 @@
 # UFO Agent 状态 Hook 接入指南
 
-> **本篇是「已接入平台」的实录**：Claude Code 与 Qoder 的 hook 配置及 payload 字段、Codex 的 rollout 读法、指示灯语义与子代理红线，以及 UFO 内部怎么解析它们。
+> **本篇是「已接入平台」的实录**：Claude Code / Qoder / WorkBuddy 的 hook 配置及 payload 字段、Codex 的 rollout 读法、指示灯语义与子代理红线，以及 UFO 内部怎么解析它们。
 > **要接入一个新平台，从 `../guide/agent-status-platform-onboarding-guide.md` 开始** —— 那里有跨平台通用的 payload 契约、最小事件集、兼容层的文件边界，以及 UFO 侧的完整改动清单。本篇的字段表只描述已接入的这几家，别名表各平台自己写，不要照抄成通用约定。
 > **与 AGENTS.md 的关系**：`AGENTS.md` 已收敛成不超过 100 行的稳定规则 + 指向本目录的链接，平台与灯态的细则**只在本文**。文档树是 `reference/doc/guide/`（指南）与 `reference/doc/rule/`（规范，本篇所在）；观测侧的账见 `../guide/agent-status-log-guide.md`，把灯推到手机见 `../guide/agent-status-push-guide.md`。**冲突一律以代码为准**（行号与数字会漂，符号名不会）。
 
 UFO 从两条链路获取 agent 的生命周期事件：
 
-- **Claude Code / Qoder**：本地 CLI hook（本文档同名两节）。hook 进程必须快速返回，只写入一个小事件文件，不能等待 GUI。
+- **Claude Code / Qoder / WorkBuddy**：本地 hook（本文档同名三节）。hook 进程必须快速返回，只写入一个小事件文件，不能等待 GUI。
 - **Codex**：**读 rollout**，不用 hook（见文末「Codex」节）。
 
 ## 安装前提：`ufo` 这个命令名从哪来
@@ -19,7 +19,7 @@ UFO 从两条链路获取 agent 的生命周期事件：
 - ⚠️ **两条通道不要在同一台机器上混装**。Tauri 的 NSIS 模板在 `.onInit` 里会扫 `HKLM` 的卸载登记，命中同 `DisplayName` + 同 `Publisher` 的产品（也就是 MSI 那份）后**先把它卸掉再装自己**；静默模式下这一步没有任何提示。实测结果不是「两条 PATH 记录并存、卸载只摘自己那条」，而是**后装的通道把先装的踢掉**（装 NSIS 之后 MSI 的文件、卸载登记与它写的那条 PATH 都消失了）。一台机器只认一条通道；要换通道就显式走完「卸载旧的 → 装新的」。
 - 用户 PATH 只写到**装它的那个账户**名下：MSI 是机器级安装，但 PATH 落 `HKCU\Environment`，同机其他账户仍然没有 `ufo`。
 
-`--provider` 的取值大小写不敏感，且每家都认一个 `-cli` / `-code` 别名：`claude` / `claude-code`、`codex` / `codex-cli`、`qoder` / `qoder-cli`（`status/model.rs` 的 `Provider::parse`）。传不认识的值 → exit 1 并把原值回显成 `unknown --provider "…"`，报错**不**列举平台清单（那份清单每接一个平台就会失真一次）。
+`--provider` 的取值大小写不敏感，且每家都认一个 `-cli` / `-code` 别名：`claude` / `claude-code`、`codex` / `codex-cli`、`qoder` / `qoder-cli`、`workbuddy` / `workbuddy-ai`（`status/model.rs` 的 `Provider::parse`）。传不认识的值 → exit 1 并把原值回显成 `unknown --provider "…"`，报错**不**列举平台清单（那份清单每接一个平台就会失真一次）。⚠️ 引擎名 `codebuddy` 刻意不认：WorkBuddy 桌面端与独立 codebuddy CLI 的会话目录、端点都可能不同，混进同一盏灯只会让灯说不清自己在看谁。
 
 `async` / `timeout` 这两个键是**平台侧**行为（决定它等不等这个 hook），UFO 不消费。本文只在 Qoder 与 Codex 那两节标上它们（本机实测可用）；Claude 那节的示例刻意不带 —— 本机那份 `~/.claude/settings.json` 里没用过，没实测过的东西不抄进示例。
 
@@ -169,10 +169,11 @@ hook 通过 stdin 接收 JSON，UFO 从以下字段中提取信息：
 |---|---|
 | `claude` | `ANTHROPIC_BASE_URL` |
 | `codex` | `OPENAI_BASE_URL`、`OPENAI_API_BASE` |
+| `workbuddy` | `CODEBUDDY_BASE_URL`（配置文件也是这个 key，见 WorkBuddy 节） |
 
 `codex` 的配置文件是 `$CODEX_HOME/config.toml`（默认 `~/.codex/config.toml`），TOML 格式，与 settings.json 不同，因此单独解析：按顶层 `model_provider` 取 `[model_providers.<name>].base_url`，`<cwd>/.codex/config.toml` 覆盖用户级。只读这一个 key，api key（`~/.codex/auth.json`）不读取。
 
-⚠️ 用 cc-switch 时这个 base_url 是**本地代理地址**（如 `http://127.0.0.1:15721/v1`），你要的真实上游由「代理解析器」反查出来显示 —— 而 cc-switch 里 **codex 的 provider 上游藏在 `settings_config.config` 那段内嵌 TOML 里**（claude 才是 `env.ANTHROPIC_BASE_URL`）。两边用同一套 TOML 解析规则，缺了它 Codex 的 Endpoint 会一直停在 localhost。
+⚠️ 用 cc-switch 时这个 base_url 是**本地代理地址**（如 `http://127.0.0.1:15721/v1`），你要的真实上游由「代理解析器」反查出来显示 —— 而 cc-switch 里 **codex 的 provider 上游藏在 `settings_config.config` 那段内嵌 TOML 里**（claude 才是 `env.ANTHROPIC_BASE_URL`）。两边用同一套 TOML 解析规则，缺了它 Codex 的 Endpoint 会一直停在 localhost。⚠️ cc-switch 4.x 起「当前走哪个 provider」由 `~/.cc-switch/live-state.json` 的 `proxy_route` 决定，**不是**库里的 `is_current`（那是直连供应商），读法见 `agent-status-endpoint-flow.md` §2.1。
 
 只读 endpoint 类变量，不读取 token / api key。**按需求不做脱敏**：原样保留（含 userinfo / query），仅去首尾空白；长度上限 4096 字节。
 
@@ -418,6 +419,75 @@ ufo --status-hook --provider qoder
 1. **工具失败不是会话失败**。`PostToolUseFailure` 的 `error` 是普通工具报错正文（实测如「Path does not exist: …」「Exit code 2 …」）。通用规则「有 `error_code` 即判失败」会让用户每敲错一次路径就看见一次红灯，而 agent 只是重试一次 —— 所以 UFO 的 Qoder 适配器对**这一个事件**不读错误字段，灯保持绿；真正的本轮出错仍由 `StopFailure` 转红。
 2. **拿不到真实 endpoint**。`~/.qoder/settings.json` 没有 `env` 块，模型目录（`~/.qoder/.models/*/catalog-v6`）是加密的，BYOK 走 `/model` 向导且不落明文配置；环境变量里也没有 endpoint 类变量。实测模型流量发往 `api3.qoder.sh/algo/api/v2/service/pro/sse/agent_chat_generation`，但那个 host 由服务端按区域下发（`center.qoder.sh/api/*/service/region/endpoints`），换区域 / 换版本就会变，不适合当档案键。因此 UFO 给 Qoder 会话送一个**稳定身份常量** `compat::qoder::QODER_ENDPOINT`：它不可请求、不代表任何用户配置，只为让「信息卡拓展」的 endpoint 档案有键可用。⚠️ 代价是 tooltip 的 Endpoint 行显示的就是这个常量本身。
 3. **transcript 的 token 数值恒为 0**。记录结构与 Claude 同构（`type` = assistant、`message.usage` 的 `input_tokens` / `cache_creation_input_tokens` / `cache_read_input_tokens` / `output_tokens` 四个键名都在，实测 326 个 usage 块），但网关不回填数值（只有 `credits` / `original_credits` / `context_usage_ratio` 非 0）。所以 Qoder 与 Claude 共用同一个 transcript 解析器（`status/tokens.rs` 的 `TokenTracker`）：解析出 0，前端 `tokenCount > 0` 自然不渲染那一行；哪天网关开始回填，这里就自动出数。
+
+## WorkBuddy（桌面端）
+
+WorkBuddy 的引擎是 CodeBuddy，**hook 覆盖完备**（生命周期四类 + 授权类 + 子代理 + 任务类全在），payload 与 Claude Code 同构，因此走完整 hook 链路、不需要第二个事件源。命令格式：
+
+```text
+ufo --status-hook --provider workbuddy
+```
+
+配置写在 `~/.workbuddy-ai/settings.json` 的 `hooks` 块（引擎读 `CODEBUDDY_CONFIG_DIR`，桌面端把它指到 `.workbuddy-ai`；项目级 `<项目>/.workbuddy-ai/settings.json` 同样有效，后者覆盖前者）。格式与 Claude Code 同形，**合并而非覆盖**用户已有 hooks：
+
+```json
+{
+  "hooks": {
+    "SessionStart":      [{ "hooks": [{ "type": "command", "command": "ufo --status-hook --provider workbuddy", "timeout": 5 }] }],
+    "UserPromptSubmit":  [{ "hooks": [{ "type": "command", "command": "ufo --status-hook --provider workbuddy", "timeout": 5 }] }],
+    "PreToolUse":        [{ "hooks": [{ "type": "command", "command": "ufo --status-hook --provider workbuddy", "timeout": 5 }] }],
+    "PostToolUse":       [{ "hooks": [{ "type": "command", "command": "ufo --status-hook --provider workbuddy", "timeout": 5 }] }],
+    "PostToolUseFailure":[{ "hooks": [{ "type": "command", "command": "ufo --status-hook --provider workbuddy", "timeout": 5 }] }],
+    "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "ufo --status-hook --provider workbuddy", "timeout": 5 }] }],
+    "Notification":      [{ "hooks": [{ "type": "command", "command": "ufo --status-hook --provider workbuddy", "timeout": 5 }] }],
+    "SubagentStart":     [{ "hooks": [{ "type": "command", "command": "ufo --status-hook --provider workbuddy", "timeout": 5 }] }],
+    "SubagentStop":      [{ "hooks": [{ "type": "command", "command": "ufo --status-hook --provider workbuddy", "timeout": 5 }] }],
+    "Stop":              [{ "hooks": [{ "type": "command", "command": "ufo --status-hook --provider workbuddy", "timeout": 5 }] }],
+    "StopFailure":       [{ "hooks": [{ "type": "command", "command": "ufo --status-hook --provider workbuddy", "timeout": 5 }] }],
+    "SessionEnd":        [{ "hooks": [{ "type": "command", "command": "ufo --status-hook --provider workbuddy", "timeout": 5 }] }]
+  }
+}
+```
+
+⚠️ 这里只写 `timeout`（引擎默认 60s，实测支持）：WorkBuddy 的 settings hooks 会被**等待返回**（`Promise.allSettled` 收齐所有命中项才继续），没有 Claude 那个 `async: true` 旁路 —— 所以 UFO 这条命令必须保持「毫秒级返回」这个前提，别在它前面挂慢命令，也别把 `timeout` 调大当成解决方案。
+
+### WorkBuddy Hook 事件一览
+
+下表的事件名取自引擎的 hook 事件枚举（29 个，逐个对照），「灯」列是 `compat/workbuddy.rs` 的映射结果：
+
+| 事件 | 触发时机 | 灯 |
+|---|---|---|
+| `SessionStart` / `Setup` | 会话开始（带 `source`）/ 初始化启动 | 🟢 Running |
+| `UserPromptSubmit` | 用户提交提问（带 `prompt`） | 🟢 Running |
+| `UserPromptExpansion` | 斜杠命令展开（带模板文本，**不采提问**） | 🟢 Running |
+| `PreToolUse` / `PostToolUse` | 工具调用前后 | 🟢 Running |
+| `PostToolUseFailure` | **工具**调用失败（带 `error`） | 🟢 Running（见下「三处差异」①） |
+| `PermissionRequest` | 工具调用待授权（等人操作） | 🟡 Waiting（不闪） |
+| `Notification` | 通知（看 `notification_type`） | 等待类 → 🟡，其余 🟢 |
+| `Elicitation` / `ElicitationResult` | 弹框追问 / 追问结束 | 🟡 / 🟢 |
+| `PermissionDenied` | 授权被拒（不是会话失败） | 🟢 Running |
+| `SubagentStart` / `SubagentStop` | 子代理起止（带 `agent_id`） | 记账，按主线程态分流 |
+| `TaskCreated` / `TaskCompleted` / `TeammateIdle` | 任务与团队成员活动 | 🟢 Running |
+| `PreCompact` / `PostCompact` / `InstructionsLoaded` / `ConfigChange` / `CwdChanged` / `FileChanged` / `WorktreeCreate` / `WorktreeRemove` | 上下文压缩、配置与工作目录变更 | 🟢 Running |
+| `Stop` | 一轮回复跑完、等下一句 | 🟢 闪 → 🟡 |
+| `StopFailure` | 本轮 API/模型出错 | 🔴 Error |
+| `SessionEnd` / `FinalStop` | 会话终止（`reason`）/ 会话收尾终态钩子 | 🟢 闪后移除 |
+
+- **`notification_type` 只有四个进黄**：`permission_prompt` / `idle_prompt` / `elicitation_dialog` / `agent_needs_input`（枚举里另有 `auth_success`、`agent_completed`，那是纯提示，按 🟢 处理）。漏列会退化成绿，症状是「该等用户了灯还是绿的」。
+- **`FinalStop` 也映射到「结束」**：它是会话收尾的终态钩子（带 `final_stop_reason`），与 `SessionEnd` 一起出现；两个都映射成 `SessionFinished` 是幂等的，重复一条不会把灯弄乱。反过来，**不能**让它走兜底（名字里有 `stop` → 会被猜成「等你操作」），那会把刚收掉的灯又点亮。
+
+### Payload 字段
+
+与 Claude Code **同名**：`session_id`、`hook_event_name`、`transcript_path`、`cwd`、`prompt`（仅 `UserPromptSubmit`）、`agent_id`、`notification_type`、`reason`。另带而 UFO 不采的：`permission_mode`、`tool_name`、`tool_input`、`tool_response`、`tool_use_id`、`stop_hook_active`、`last_assistant_message`、`source`、`final_stop_reason`、`permission_suggestions`、`agent_type`。
+
+- **子代理**：与 Claude 同 —— 子代理事件与主会话共用 `session_id`，只有 `agent_id` 分得开（`SubagentStart` 必带，`SubagentStop` 可能不带）。
+- **提问标签**：用户消息正文前会挂 `<system-reminder data-role="user-context">` 这类块（会话日志里可直接看到），与 Claude 的注入形态同方向，所以本平台的规则表默认清一色 `drop`（键 `UFO_TAG_RULES_WORKBUDDY`，内置默认在 `compat/workbuddy.rs`）。⚠️ 仍是一平台一份表：改这家不会动到 Claude / Qoder。
+
+### 三处差异
+
+1. **工具失败不是会话失败**。`PostToolUseFailure` 的 `error` 是工具没跑成的正文（路径不存在、非零退出码…），agent 拿到会自己重试 —— 通用规则「有 `error` 即判失败」会让用户每敲错一次路径就看见一次红灯。UFO 的 WorkBuddy 适配器对**这一个事件**不读错误字段，真正的本轮出错仍由 `StopFailure` 转红。
+2. **endpoint 从 `CODEBUDDY_BASE_URL` 取**。它在 settings 的 `env` 块里（与进程环境变量同名），只按名字取这一个 key。没配时（官方云端的常态）回落到身份常量 `compat::workbuddy::WORKBUDDY_ENDPOINT`（`https://www.workbuddy.ai`）：不可请求、不代表任何用户配置，只为让「信息卡拓展」的 endpoint 档案有键可用。⚠️ 代价是 tooltip 的 Endpoint 行显示的就是这个常量本身。
+3. **没有 token 数值**。会话日志在 `~/.workbuddy-ai/projects/<项目>/<session>.jsonl`，结构与 Claude 的 transcript **不同**（顶层 `type` 是 `message` / `reasoning` / `function_call` / `function_call_result` / `session-meta`），`providerData` 里只有 `model` / `traceId`，**没有任何 usage 数值**。因此 `Provider::uses_claude_transcript()` 对它是 false，不登记 `TokenTracker`，tooltip 的 token 行不显示 —— 已知降级，不是 bug。哪天引擎开始写 usage，补一个专属解析器即可，别硬塞进 Claude 那套。
 
 ## 状态目录与排查
 

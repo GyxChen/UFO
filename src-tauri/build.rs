@@ -2,8 +2,9 @@ use std::{fs, path::Path};
 
 /// 从仓库根目录的 `.env` 中读出需要的键，以编译期常量注入二进制。
 ///
-/// `UFO_TAG_RULES_CLAUDE` / `UFO_TAG_RULES_QODER`：提问标签规则表，**一个平台一个键**，
-/// 改一家不会波及另一家的行为（语法与缺省见 `status/compat/mod.rs` 的 `build_tag_rules`）。
+/// `UFO_TAG_RULES_CLAUDE` / `UFO_TAG_RULES_QODER` / `UFO_TAG_RULES_WORKBUDDY`：提问标签规则表，
+/// **一个平台一个键**，改一家不会波及另一家的行为（语法与缺省见 `status/compat/mod.rs`
+/// 的 `build_tag_rules`）。
 /// 捕获提问的 hook 是一个独立的短命进程（`ufo --status-hook`），
 /// 它的 cwd 是**被监测 agent 的项目目录**，不是 UFO 仓库，运行时按相对路径找不到仓库里的
 /// `.env`。注入成常量后 hook 无需任何文件 IO，也满足「hook 必须快进快出」的约束。
@@ -16,7 +17,11 @@ fn main() {
     println!("cargo:rerun-if-changed=../.env");
 
     // 值为空时各适配器会回落到自己那份内置默认，因此这里始终注入、由使用方判空。
-    for key in ["UFO_TAG_RULES_CLAUDE", "UFO_TAG_RULES_QODER"] {
+    for key in [
+        "UFO_TAG_RULES_CLAUDE",
+        "UFO_TAG_RULES_QODER",
+        "UFO_TAG_RULES_WORKBUDDY",
+    ] {
         let rules = read_env_value("../.env", key).unwrap_or_default();
         println!("cargo:rustc-env={key}={rules}");
     }

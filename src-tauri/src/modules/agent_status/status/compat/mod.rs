@@ -24,6 +24,7 @@
 pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod qoder;
+pub(crate) mod workbuddy;
 
 use std::{env, path::PathBuf};
 
@@ -134,6 +135,9 @@ pub(crate) fn adapter_for(provider: Provider) -> Option<&'static dyn HookAdapter
         Provider::Codex => Some(&codex::CodexPermissionAdapter),
         // Qoder（CLI 与 IDE 共用同一份 hook 配置）走完整 hook 链路，不需要第二个事件源。
         Provider::Qoder => Some(&qoder::QoderAdapter),
+        // WorkBuddy（桌面端，引擎是 CodeBuddy）的 hook 覆盖完备：生命周期四类 + 授权类都有，
+        // 走完整 hook 链路。见 `compat::workbuddy` 的模块文档。
+        Provider::Workbuddy => Some(&workbuddy::WorkbuddyAdapter),
     }
 }
 
@@ -290,6 +294,9 @@ pub(crate) fn base_url_env_names(provider: Provider) -> &'static [&'static str] 
         // Qoder 由云端网关按登录态路由：`settings.json` 没有 `env` 块，环境变量里也没有
         // endpoint 类变量（实测）。它的 Endpoint 行来自 `compat::qoder` 自己的身份常量。
         Provider::Qoder => &[],
+        // WorkBuddy 的 endpoint 由 `CODEBUDDY_BASE_URL` 决定（settings 的 `env` 块同名 key）；
+        // 未配置时由 `compat::workbuddy` 回落到它自己的身份常量，因此这里只报环境变量名。
+        Provider::Workbuddy => &[workbuddy::WORKBUDDY_BASE_URL_KEY],
     }
 }
 
@@ -647,6 +654,36 @@ mod tests {
         );
         // Qoder 没有 endpoint 类环境变量（云端网关按登录态路由），故为空。
         assert!(base_url_env_names(Provider::Qoder).is_empty());
+        // WorkBuddy 的 endpoint 走 `CODEBUDDY_BASE_URL`（与 settings 的 env 块同名 key）。
+        assert_eq!(
+            base_url_env_names(Provider::Workbuddy),
+            &[workbuddy::WORKBUDDY_BASE_URL_KEY]
+        );
+    }
+
+    /// WorkBuddy 与 Claude / Qoder 同形：**每个事件都归一出结果**，没有一个被静默忽略。
+    ///
+    /// 反向护栏 —— 哪天有人给它也加「只认几个事件」的收窄，未列出的事件会静默不落盘，
+    /// 表现是灯在某些节点死活不动。
+    #[test]
+    fn workbuddy_adapter_is_registered_and_accepts_every_event() {
+        let adapter = adapter_for(Provider::Workbuddy).expect("WorkBuddy 有适配器");
+        let ctx = AdaptContext { cwd: None };
+        for name in [
+            "SessionStart",
+            "UserPromptSubmit",
+            "PreToolUse",
+            "PostToolUse",
+            "Notification",
+            "Stop",
+            "SessionEnd",
+        ] {
+            let payload = serde_json::json!({"session_id": "s1", "hook_event_name": name});
+            assert!(
+                adapter.adapt(&payload, &ctx).expect("不报错").is_some(),
+                "{name} 不该被 WorkBuddy 适配器忽略"
+            );
+        }
     }
 
     /// Qoder 与 Claude 同形：**每个事件都归一出结果**，没有一个要像 Codex 那样被忽略。

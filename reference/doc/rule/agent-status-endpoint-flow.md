@@ -66,17 +66,26 @@ FlowState::tick（只跑「存活会话涉及的 endpoint」且到点者）     
 - 命中解析时 `SessionSnapshot.upstream_url` 被填充；展示口径 `displayEndpoint = upstream_url ?? base_url`（上游优先、回落本地，两者都无显示 `—`），细节见 session-data 篇 §3。
 - ⚠️ `upstream_url` 是 `Option<String>` + `#[serde(default)]`，**不得升 `SCHEMA_VERSION`**（接入指南 §11）；它随快照落库但**不是回填字段**。
 
-### 2.1 `CcSwitchResolver` 的读法
+### 2.1 `CcSwitchResolver` 的读法（按 cc-switch 4.x）
 
-只读打开 `~/.cc-switch/cc-switch.db`，按 `proxy_config` + `providers` 两张表反查。
+cc-switch 4.x 把配置拆成了**两层**，解析器必须两层都读：
+
+| 层 | 载体 | 内容 |
+|---|---|---|
+| 模式层 | `~/.cc-switch/live-state.json`（JSON） | 每个 app 的 `mode`（`proxy` / `direct`）与 `proxy_route`（**当前转发到的 provider id**） |
+| 路由层 | `~/.cc-switch/cc-switch.db` | `proxy_config`（监听地址 / 是否接管）、`providers`（上游藏在 `settings_config`） |
 
 | 环节 | 规则 | 踩过的坑 |
 |---|---|---|
-| 命中判定 | 该 app 行**两列同时为 1**：`proxy_enabled`（全局代理服务器开关，三行镜像同值）且 `enabled`（该 app 是否被接管）。语义来自 cc-switch 源码 | 只看其一会在「服务器开着但该 app 未接管」时误命中。护栏：`resolve_returns_none_when_global_server_off_even_if_app_enabled` / `resolve_returns_none_when_proxy_disabled_for_app` |
+| 命中判定 | 会话 `base_url` **等于**该 app 的代理监听地址（`matches_listen_address`）且 `proxy_config.enabled = 1`（该 app 被接管）。`proxy_enabled`（全局服务器开关）**不再是命中条件** | 4.x 里 `proxy_enabled` 只在代理服务器运行时为 1；把它当硬条件会在「开关列残留 0、实际却在转发」时让功能整个空转（不报错，只是 Endpoint 永远停在 `127.0.0.1`）。护栏：`global_proxy_flag_is_not_a_gate` |
+| 「此刻真在走代理」 | 只看地址匹配。cc-switch 退出时会 detach：客户端配置写回直连供应商、代理停止，**但 live-state 的 `mode` 仍写着 `proxy`** | 「live-state 说 proxy」≠「此刻在转发」。detach 后 base_url 已是真实上游，地址匹配自然不命中 |
+| 上游取值 | `live-state.apps.<app>.proxy_route` 指的那个 provider 的 `settings_config`；读不到（旧版没有 live-state / 路由 id 已被删 / 模式是 `direct`）才回落 `is_current = 1` | ⚠️ **`is_current` 现在是「直连供应商」，不是代理转发目标** —— 两者实测可以指向不同 provider，按 `is_current` 反查会把 Endpoint 显示成另一个上游。护栏：`resolve_follows_the_live_route_not_is_current` / `direct_mode_ignores_the_stale_proxy_route` / `missing_route_provider_falls_back_to_is_current` |
 | 端口匹配 | ⚠️ `listen_port` 是 `INTEGER`（`DEFAULT 15721`），**必须按整数读** | 按 TEXT 读会让 rusqlite 整行 `InvalidType` 失败、功能**空转不报错**。护栏：`resolve_returns_none_when_listen_port_mismatches` |
-| 上游取值 | 该 app 下 `is_current = 1` 的 provider 的 endpoint | —— |
-| 缓存 | `CACHE_TTL = 5s` | 切换 provider 后**最多 5s** 反映到悬浮窗，这是已知延迟 |
+| 缓存 | `CACHE_TTL = 5s`（db 与 live-state 共用一份缓存） | 切 provider / 切模式后**最多 5s** 反映到悬浮窗，这是已知延迟 |
 | 打开方式 | `SQLITE_OPEN_READ_ONLY` + 短 `busy_timeout`（200ms） | ⚠️ 该库被 cc-switch 应用持有，任何写入或长锁都是越界 |
+| 容错 | live-state 缺失 / JSON 非法 → 回落旧行为（`is_current`）；库里查不到路由 id → 同样回落 | 一个配置文件坏掉不该让整块 tooltip 失效。护栏：`broken_live_state_falls_back_to_is_current` |
+
+📌 4.x 的 `app_type` 枚举扩到了 `claude` / `codex` / `gemini` / `grokbuild`，`providers` 里还多出 `claude-desktop` / `gemini` 行。UFO 只认自己有的两个（`app_key`）；WorkBuddy 与 Qoder 不由 cc-switch 接管，恒返回 None。
 
 ### 2.2 ⚠️ `settings_config` 必须按 app 分流
 
@@ -227,7 +236,7 @@ status monitor 每轮（约 500ms）调一次 `FlowState::tick(&snapshot, &profi
 | 层 | 位置 |
 |---|---|
 | 解析器契约 | `proxy/mod.rs`（`ProxyResolver` / `ResolverRegistry` / `build_registry` / `endpoint_identity` / `is_loopback_endpoint`） |
-| cc-switch 实现 | `proxy/ccswitch.rs`（`upstream_from_settings` / `app_key` / `CACHE_TTL`） |
+| cc-switch 实现 | `proxy/ccswitch.rs`（`live_route` / `current_settings` / `upstream_from_settings` / `app_key` / `CACHE_TTL`） |
 | 档案表 | `endpoint_profiles.rs`（`EndpointProfileState::with_profile` / `record_all` / `update_extensions` / `remove`） |
 | 配置块 | `flow/config.rs`（`FlowConfig`、区间常量、`script_fingerprint`、`validate_secret_name`） |
 | 沙盒 | `flow/runner.rs`（注入全局、`parse_fields`、内存帽与中断超时） |
@@ -274,7 +283,7 @@ status monitor 每轮（约 500ms）调一次 `FlowState::tick(&snapshot, &profi
 **自动化**
 
 - [ ] `cargo test --manifest-path src-tauri/Cargo.toml`，其中本篇的护栏命名测试至少覆盖：
-  - 解析器：`normalize_host_port_keeps_ipv6_brackets_and_port`、`resolve_maps_local_proxy_to_current_upstream`、`resolve_returns_none_when_listen_port_mismatches`、`resolve_returns_none_when_proxy_disabled_for_app`、`resolve_returns_none_when_global_server_off_even_if_app_enabled`、`resolve_is_app_scoped_codex_proxy_disabled`、`claude_settings_read_only_env_base_url`、`codex_settings_read_base_url_from_embedded_toml`、`codex_settings_ignore_the_auth_block`；
+  - 解析器：`normalize_host_port_keeps_ipv6_brackets_and_port`、`resolve_follows_the_live_route_not_is_current`、`resolve_falls_back_to_is_current_without_live_state`、`direct_mode_ignores_the_stale_proxy_route`、`missing_route_provider_falls_back_to_is_current`、`global_proxy_flag_is_not_a_gate`、`resolve_returns_none_when_the_app_is_not_taken_over`、`resolve_returns_none_when_listen_port_mismatches`、`resolve_is_app_scoped`、`broken_live_state_falls_back_to_is_current`、`claude_settings_read_only_env_base_url`、`codex_settings_read_base_url_from_embedded_toml`、`codex_settings_ignore_the_auth_block`；
   - 沙盒：`module_loader_unavailable`、`http_blocks_private_addresses`、`infinite_loop_times_out_not_hangs`、`thrown_error_becomes_err_without_panic`、`parse_fields_accepts_three_shapes`、`parse_fields_drops_illegal_color_and_caps_count`、`parse_fields_truncates_by_chars`、`ctx_session_and_endpoint_visible`、`secret_get_returns_value_missing_throws`；
   - 调度：`tick_enqueues_once_per_endpoint_not_per_session`、`tick_skips_when_already_running`、`tick_skips_before_interval_elapses`、`tick_drops_mapping_for_vanished_sessions`、`tick_ignores_loopback_and_missing_config`、`backoff_caps_at_max`、`invalidate_clears_state_and_cache`；
   - 配置与凭据：`script_fingerprint_changes_only_on_content`、`clamps_interval_and_timeout`、`remember_and_forget_secret_dedupe`、`validate_secret_name_rejects_bad`、`roundtrips_through_extensions`；
@@ -285,7 +294,7 @@ status monitor 每轮（约 500ms）调一次 `FlowState::tick(&snapshot, &profi
 
 **人工（真机）**
 
-- [ ] 开 cc-switch 并接管 claude → 信息卡 Endpoint 显示**上游**而不是 `127.0.0.1:<port>`；切 provider 后 ≤5s 跟着变。
+- [ ] 开 cc-switch 并接管 claude → 信息卡 Endpoint 显示**上游**而不是 `127.0.0.1:<port>`；在 cc-switch 里切 **proxy 路由**（`live-state.json` 的 `proxy_route`）后 ≤5s 跟着变 —— 切「直连供应商」（`is_current`）不该影响这行。
 - [ ] 同一套设置下让 Codex 会话跑一轮 → Endpoint 也必须显示反查出的上游（回归：曾经的 bug 就是这里恒为 localhost）。
 - [ ] 档案列表里**不应**出现 loopback 行；手动添加 `http://127.0.0.1:123` 要被拒。
 - [ ] 写一段 `return [{label:'x',value:1,color:'#fff'}]` → 信息卡出现拓展字段与「更新于」；写 `throw new Error('x')` → 字段整块消失、App 不崩、连续失败后退避生效。

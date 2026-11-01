@@ -1,22 +1,44 @@
-//! cc-switch 本地代理解析器。
+//! cc-switch 本地代理解析器（按 cc-switch 4.x 的「live 模式」实现）。
 //!
-//! cc-switch 在 `~/.cc-switch/` 下维护 `cc-switch.db`（SQLite）：
-//! - `proxy_config`：代理服务器与各 app 的接管状态。命中解析需**两列同时为 1**：
-//!   - `proxy_enabled`：全局代理服务器开关（UPDATE 无 WHERE，三行同值镜像，服务器起来才为 1）。
-//!   - `enabled`：该 app 是否被代理接管（每 app 独立；`takeover_single_proxy` 只翻本 app 行）。
-//!   另含监听地址 `listen_address:listen_port`（`listen_port` 是 INTEGER，非 TEXT）。
-//! - `providers`：每个 provider 的 `settings_config` JSON（真实上游藏在里面）。
-//!   两个 app 的存法不同：`claude` 用 `env.ANTHROPIC_BASE_URL`；`codex` **没有 `env` 块**，
-//!   base_url 埋在 `config` 字段那段 TOML 文本里（且同块 `auth` 字段存的是 API key）。
+//! ## cc-switch 现在怎么工作（4.x 起）
 //!
-//! 反查链路：会话 base_url 的 `host:port` 命中某 app 已接管（`proxy_enabled=1` 且 `enabled=1`）
-//! 的 `proxy_config` 监听地址时，返回该 app 下 `is_current=1` 的 provider 的上游 endpoint。
-//! 命中条件只看 db 里这两列与会话实际 base_url：cc-switch 关掉代理时会把 base_url 改回
-//! 真实上游，会话 base_url 便不再匹配本地监听地址，自然回落不解析，无需再读配置文件。
+//! 旧版是「一份 db + 全局代理开关」；4.x 把它拆成了**两层**：
+//!
+//! 1. **模式层**（`~/.cc-switch/live-state.json`，JSON，不是库）：
+//!    ```json
+//!    { "version": 1, "apps": {
+//!        "claude": { "mode": "proxy", "proxy_route": "<provider id>" },
+//!        "codex":  { "mode": "direct" } } }
+//!    ```
+//!    `mode = proxy` 表示该 app 由 cc-switch 接管：它把客户端配置（Claude 的
+//!    `settings.json` / Codex 的 `config.toml`）改写成 `127.0.0.1:<listen_port>`，再按
+//!    `proxy_route` 指的那个 provider 转发出去。`mode = direct` 表示不接管。
+//! 2. **路由层**（`cc-switch.db` 的 `providers` 表）：`proxy_route` 是 provider 的 `id`，
+//!    真实上游仍藏在那一行的 `settings_config` 里（claude 是 `env.ANTHROPIC_BASE_URL`；
+//!    codex 没有 `env` 块，base_url 埋在 `config` 字段那段 TOML 文本里）。
+//!
+//! ⚠️ **反查上游必须认 `proxy_route`，不能认 `is_current`**。这是本次改版最容易踩空的一处：
+//! `is_current = 1` 现在是「**直连**供应商」（cc-switch 退出或 detach 时把客户端配置写回它的
+//! 那一个），而代理实际转发到的是 `proxy_route`。实测库里两者可以指向不同 provider ——
+//! 按 `is_current` 反查会把 tooltip 的 Endpoint 显示成**另一个上游**，比不显示更糟。
+//! 旧版没有 live-state.json，此时回落到 `is_current`（与旧行为一致）。
+//!
+//! ## 「此刻是否真的走代理」
+//!
+//! 唯一判据是**会话 base_url 是否等于该 app 的代理监听地址**（`matches_listen_address`）。
+//! cc-switch 退出时会 detach：客户端配置写回直连供应商、代理停止，**但 live-state 里的
+//! `mode` 保留为 `proxy`** —— 所以「live-state 说 proxy」不等于「此刻在走代理」，
+//! 那时 base_url 已是真实上游，地址匹配自然不命中。
+//!
+//! 也因此 `proxy_config` 的两列开关**不再作为命中条件**：
+//! - `proxy_enabled`：全局代理服务器开关。代理没在跑时它是 0，但那时地址也不匹配；
+//!   若把它当硬条件，遇到「开关列残留为 0、实际却在转发」的版本就会让功能整个空转
+//!   （历史 bug 同款：不报错、只是永远停在 `127.0.0.1`）。
+//! - `enabled`：该 app 是否被接管。这一列仍作为前置条件 —— 没被接管的 app 不该有代理端口。
+//! 端口仍从 `proxy_config` 读，`listen_port` 是 `INTEGER`，**必须按整数读**。
 //!
 //! 只读、短连接、带 TTL 缓存；`settings_config` 整块 JSON 会进内存解析，但**只按名字取
-//! base_url 一个 key**（claude 的 `env.ANTHROPIC_BASE_URL` / codex 的 `config` 内嵌 TOML），
-//! token / api key 一律不读取、不缓存、不上报。
+//! base_url 一个 key**，token / api key 一律不读取、不缓存、不上报。
 
 use std::{
     collections::HashMap,
@@ -31,9 +53,12 @@ use serde_json::Value;
 use super::{matches_listen_address, AgentApp, ProxyResolver};
 use crate::modules::agent_status::status::{base_url_from_config_text, home_dir};
 
-/// 缓存有效期：cc-switch 里手动切 provider 后，最迟这么久反映到悬浮窗。
-/// 也让 emit 快照的热路径不必每次都开 SQLite。
+/// 缓存有效期：cc-switch 里切 provider / 切模式后，最迟这么久反映到悬浮窗。
+/// 也让 emit 快照的热路径不必每次都开 SQLite、读 live-state.json。
 const CACHE_TTL: Duration = Duration::from_secs(5);
+
+/// live-state.json 里表示「该 app 由 cc-switch 接管」的模式值。
+const MODE_PROXY: &str = "proxy";
 
 /// 某 app 在 cc-switch 里的代理状态快照（与具体会话的 base_url 无关，可安全缓存）。
 ///
@@ -42,9 +67,9 @@ const CACHE_TTL: Duration = Duration::from_secs(5);
 /// 但代理监听地址与当前上游是全局唯一的，缓存它才对任意 base_url 都成立。
 #[derive(Clone)]
 struct AppProxyInfo {
-    /// 已启用代理时的监听 `host:port`；未启用 / 读不到时 None（该 app 不解析）。
+    /// 已接管时的监听 `host:port`；未接管 / 读不到时 None（该 app 不解析）。
     listen_addr: Option<String>,
-    /// 当前 provider 的上游 endpoint；读不到时 None。
+    /// 当前路由 provider 的上游 endpoint；读不到时 None。
     upstream: Option<String>,
 }
 
@@ -72,24 +97,24 @@ impl CcSwitchResolver {
         }
     }
 
-    /// 取该 app 的代理状态；过期 / 无缓存时读库刷新并写回。
-    fn proxy_info(&self, db: &Path, app: AgentApp) -> AppProxyInfo {
-        // cc-switch 的库里只有 claude / codex 两类 app 行；不由它接管的 agent（Qoder）
+    /// 取该 app 的代理状态；过期 / 无缓存时读库 + 读 live-state 刷新并写回。
+    fn proxy_info(&self, root: &Path, app: AgentApp) -> AppProxyInfo {
+        // cc-switch 的库里只有它支持的几类 app 行；不由它接管的 agent（Qoder / WorkBuddy）
         // 没有可反查的对象，读一次库也是白读，直接放弃。
-        let Some(key) = app_key(app) else {
+        let Some(app_type) = app_key(app) else {
             return AppProxyInfo { listen_addr: None, upstream: None };
         };
         if let Ok(cache) = self.cache.lock() {
-            if let Some(entry) = cache.get(key) {
+            if let Some(entry) = cache.get(app_type) {
                 if entry.fetched_at.elapsed() < CACHE_TTL {
                     return entry.info.clone();
                 }
             }
         }
-        let info = self.read_proxy_info(db, app, key);
+        let info = self.read_proxy_info(root, app, app_type);
         if let Ok(mut cache) = self.cache.lock() {
             cache.insert(
-                key,
+                app_type,
                 CacheEntry {
                     info: info.clone(),
                     fetched_at: Instant::now(),
@@ -99,74 +124,121 @@ impl CcSwitchResolver {
         info
     }
 
-    /// 从 SQLite 读取该 app 的监听地址与当前上游；读不到一律 None 字段。
+    /// 从 SQLite + live-state.json 读取该 app 的监听地址与当前路由上游；读不到一律 None 字段。
     ///
     /// `app_type` 是调用方已解析好的库内 app 标识（见 [`app_key`]），传进来避免再判一次。
-    fn read_proxy_info(&self, db: &Path, app: AgentApp, app_type: &str) -> AppProxyInfo {
+    fn read_proxy_info(&self, root: &Path, app: AgentApp, app_type: &str) -> AppProxyInfo {
         // 只读：cc-switch 应用持有该库，用 READ_ONLY 避免争写锁。
         let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
-        let Ok(conn) = Connection::open_with_flags(db, flags) else {
+        let Ok(conn) = Connection::open_with_flags(root.join("cc-switch.db"), flags) else {
             return AppProxyInfo { listen_addr: None, upstream: None };
         };
         // 快速失败：库被占时不长时间阻塞热路径。
         let _ = conn.busy_timeout(Duration::from_millis(200));
-        // ① 该 app 的代理是否启用、监听在哪个 host:port。
-        // 语义来自 cc-switch 源码（`src-tauri/src/database/schema.rs` + `services/proxy.rs`）：
-        //   - `proxy_enabled`：**全局服务器开关**（三行同值，服务器起来才为 1）。
-        //   - `enabled`：**该 app 是否被代理接管**（每 app 独立）。
-        // 会话经代理 ⟺ 两列同时为 1；只看 `proxy_enabled` 会在「全局开但此 app 未接管」时误命中。
+
+        // ① 该 app 是否被接管、监听在哪个 host:port。
+        // `enabled`：该 app 是否被代理接管（每 app 独立）。真正的「此刻在转发吗」由调用方
+        // 用会话 base_url 与会话实际连接的地址比对得出，见模块文档。
         // ⚠️ `listen_port` 是 `INTEGER`（DEFAULT 15721），必须按整数读：rusqlite 的 String
         // 只接受 Text，读 INTEGER 列会 InvalidType 整行失败，导致功能空转（历史 bug）。
-        let listen: Option<(String, i64, i64, i64)> = conn
+        let listen: Option<(String, i64, i64)> = conn
             .query_row(
-                "SELECT listen_address, listen_port, proxy_enabled, enabled \
-                 FROM proxy_config WHERE app_type = ?1",
+                "SELECT listen_address, listen_port, enabled FROM proxy_config WHERE app_type = ?1",
                 [app_type],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .ok();
-        let proxy_on = listen
-            .as_ref()
-            .is_some_and(|(_, _, global, app_enabled)| *global == 1 && *app_enabled == 1);
         let listen_addr = listen
-            .filter(|_| proxy_on)
-            .map(|(address, port, _, _)| format!("{address}:{port}"));
+            .filter(|(_, _, enabled)| *enabled == 1)
+            .map(|(address, port, _)| format!("{address}:{port}"));
 
-        // 代理没开则无需再查上游。
+        // 代理没接管则无需再查上游。
         if listen_addr.is_none() {
             return AppProxyInfo { listen_addr: None, upstream: None };
         }
 
-        // ② 当前 provider 的上游：只按名字取 base_url 一个 key（见 upstream_from_settings）。
-        let settings: Option<String> = conn
-            .query_row(
-                "SELECT settings_config FROM providers WHERE app_type = ?1 AND is_current = 1 LIMIT 1",
-                [app_type],
-                |row| row.get(0),
-            )
-            .ok();
+        // ② 当前路由 provider 的上游：只按名字取 base_url 一个 key（见 upstream_from_settings）。
+        let settings = self.current_settings(&conn, app_type, root);
         let upstream = settings
             .as_deref()
             .and_then(|raw| upstream_from_settings(app, raw));
         AppProxyInfo { listen_addr, upstream }
     }
+
+    /// 取「当前路由 provider」的 `settings_config`。
+    ///
+    /// 优先 `live-state.json` 的 `proxy_route`（4.x 的权威来源），缺失 / 读不到 / 模式不是 proxy
+    /// 时回落到 `is_current = 1`（旧版行为，也是「直连供应商」）。
+    fn current_settings(&self, conn: &Connection, app_type: &str, root: &Path) -> Option<String> {
+        let routed = live_route(root, app_type)
+            .filter(|route| route.mode.eq_ignore_ascii_case(MODE_PROXY))
+            .and_then(|route| route.provider_id);
+        if let Some(provider_id) = routed {
+            let settings: Option<String> = conn
+                .query_row(
+                    "SELECT settings_config FROM providers WHERE id = ?1 AND app_type = ?2 LIMIT 1",
+                    rusqlite::params![provider_id, app_type],
+                    |row| row.get(0),
+                )
+                .ok();
+            // 路由 id 在库里查不到（provider 刚被删、库还没落盘）时不要就此放弃：
+            // 回落到 is_current 至少还能显示一个真实上游。
+            if settings.is_some() {
+                return settings;
+            }
+        }
+        conn.query_row(
+            "SELECT settings_config FROM providers WHERE app_type = ?1 AND is_current = 1 LIMIT 1",
+            [app_type],
+            |row| row.get(0),
+        )
+        .ok()
+    }
+}
+
+/// `live-state.json` 里某个 app 的路由声明。
+struct LiveRoute {
+    /// `"proxy"` / `"direct"`；大小写不敏感比较。
+    mode: String,
+    /// `proxy_route`（provider 的 id）；`direct` 模式下没有这个字段。
+    provider_id: Option<String>,
+}
+
+/// 从 `~/.cc-switch/live-state.json` 读某个 app 的模式与路由 provider。
+///
+/// 文件缺失 / JSON 非法 / 没有该 app 一律返回 None —— 解析器必须能容忍 cc-switch 的版本差异，
+/// 读不到就回落到旧行为，绝不让 tooltip 因为一个配置文件坏掉而整块失效。
+fn live_route(root: &Path, app_type: &str) -> Option<LiveRoute> {
+    let raw = std::fs::read_to_string(root.join("live-state.json")).ok()?;
+    let value: Value = serde_json::from_str(&raw).ok()?;
+    let app = value.get("apps")?.get(app_type)?;
+    let mode = app.get("mode")?.as_str()?.trim().to_string();
+    let provider_id = app
+        .get("proxy_route")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToString::to_string);
+    Some(LiveRoute { mode, provider_id })
 }
 
 /// app 在 cc-switch 库里的 `app_type` 取值 / 缓存键。
 ///
-/// 返回 None = 这个 agent 不由 cc-switch 接管（目前是 Qoder：它走自己的云网关，
-/// 库里既没有它的行、也就没有「本地代理 → 上游」可反查）。
+/// 返回 None = 这个 agent 不由 cc-switch 接管：
+/// - Qoder 走自己的云网关，库里既没有它的行、也就没有「本地代理 → 上游」可反查；
+/// - WorkBuddy 的 endpoint 由 `CODEBUDDY_BASE_URL` 决定，cc-switch 的 `app_type` 里没有它。
 fn app_key(app: AgentApp) -> Option<&'static str> {
     match app {
         AgentApp::Claude => Some("claude"),
         AgentApp::Codex => Some("codex"),
         AgentApp::Qoder => None,
+        AgentApp::Workbuddy => None,
     }
 }
 
 /// 从 provider 的 `settings_config` JSON 里取上游 endpoint，按 app 分流。
 ///
-/// 各 app 在 cc-switch 里的存法不同（实测）：
+/// 各 app 在 cc-switch 里的存法不同（4.x 仍未变，实测）：
 /// - `claude`：`{"env":{"ANTHROPIC_BASE_URL":"…"}}`
 /// - `codex`：`{"auth":…,"config":"<TOML 文本>"}` —— 没有 `env` 块，base_url 埋在 TOML 里
 fn upstream_from_settings(app: AgentApp, raw: &str) -> Option<String> {
@@ -175,7 +247,7 @@ fn upstream_from_settings(app: AgentApp, raw: &str) -> Option<String> {
         AgentApp::Codex => codex_base_url_from_settings(raw),
         // 走到这里说明该 app 不由 cc-switch 接管（调用方已按 [`app_key`] 挡掉），
         // 保留这一分支只为让枚举穷尽，语义上没有可读的字段。
-        AgentApp::Qoder => None,
+        AgentApp::Qoder | AgentApp::Workbuddy => None,
     }
 }
 
@@ -221,7 +293,7 @@ impl ProxyResolver for CcSwitchResolver {
 
     fn resolve_upstream(&self, app: AgentApp, local_base_url: &str) -> Option<String> {
         let root = self.root.as_ref()?;
-        let info = self.proxy_info(&root.join("cc-switch.db"), app);
+        let info = self.proxy_info(root, app);
         // 会话连的必须是该 app 代理的监听地址，否则不是经本代理转发（如直连场景）。
         let listen_addr = info.listen_addr?;
         if !matches_listen_address(local_base_url, &listen_addr) {
@@ -300,63 +372,74 @@ mod tests {
         );
     }
 
-    /// 在临时 `.cc-switch` 目录里造一份最小可用的 cc-switch.db。
+    // ── 夹具：造一份 4.x 形态的 cc-switch 目录 ──
+
+    /// 在临时 `.cc-switch` 目录里造一份最小可用的 cc-switch.db（4.x schema 的相关列）。
     ///
-    /// 参数只作用于 **claude 行**：`listen_port` 监听端口、`global_proxy_on` 全局服务器开关
-    /// （`proxy_enabled`）、`claude_taken_over` 本 app 是否被接管（`enabled`）；当前 provider
-    /// 上游写成 `upstream`。**codex 行两开关都给 0**，用于验证按 app 分流。
-    ///
-    /// ⚠️ `listen_port` 用 `INTEGER` —— 与 cc-switch 真实 schema（`listen_port INTEGER DEFAULT 15721`）
-    /// 一致；早先误用 TEXT 掩盖了「按 String 读 INTEGER 列会整行失败」的回归，改回 TEXT 会让测试失去保护。
-    /// ⚠️ `proxy_enabled`（全局）与 `enabled`（本 app 接管）两列都得建，解析要求两者同时为 1；
-    /// 缺任一列会让整行查询失败——真实库里这两列都存在。
+    /// `enabled` = 该 app 是否被接管；`proxy_enabled`（全局开关）默认写 0 —— 4.x 里它只在
+    /// 代理服务器运行时为 1，**不再作为命中条件**，这里刻意写 0 来锁住「不依赖它」这条语义。
     fn seed_db(
         temp: &TempDir,
+        app_type: &str,
         listen_port: i64,
+        enabled: bool,
         global_proxy_on: bool,
-        claude_taken_over: bool,
-        upstream: &str,
     ) -> PathBuf {
         let root = temp.path().join(".cc-switch");
         std::fs::create_dir_all(&root).expect("create root");
         let db = root.join("cc-switch.db");
         let conn = Connection::open(&db).expect("create db");
-        // 全局开关：cc-switch 用无 WHERE 的 UPDATE 镜像三行，这里按同一取值写入。
-        let global = i64::from(global_proxy_on);
         conn.execute_batch(
             r#"
-            CREATE TABLE proxy_config (
+            CREATE TABLE IF NOT EXISTS proxy_config (
                 app_type TEXT PRIMARY KEY, listen_address TEXT, listen_port INTEGER,
-                proxy_enabled INTEGER, enabled INTEGER);
-            CREATE TABLE providers (id TEXT, app_type TEXT, is_current INTEGER, settings_config TEXT);
+                proxy_enabled INTEGER, enabled INTEGER, live_takeover_active INTEGER);
+            CREATE TABLE IF NOT EXISTS providers (id TEXT, app_type TEXT, is_current INTEGER, settings_config TEXT);
             "#,
         )
         .expect("create schema");
-        // claude：接管状态由参数决定；codex：两开关都关。
+        // 4.x 的 proxy_config 行比旧版宽：只写我们读的那几列，其余用默认值。
+        // 同一临时目录可能被调用两次（造两个 app 的行），故用 REPLACE。
         conn.execute(
-            "INSERT INTO proxy_config VALUES ('claude','127.0.0.1',?1,?2,?3)",
-            rusqlite::params![listen_port, global, i64::from(claude_taken_over)],
+            "INSERT OR REPLACE INTO proxy_config (app_type, listen_address, listen_port, proxy_enabled, enabled, live_takeover_active)
+             VALUES (?1,'127.0.0.1',?2,?3,?4,0)",
+            rusqlite::params![app_type, listen_port, i64::from(global_proxy_on), i64::from(enabled)],
         )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO proxy_config VALUES ('codex','127.0.0.1',?1,0,0)",
-            rusqlite::params![listen_port],
-        )
-        .unwrap();
-        let settings = format!(
-            r#"{{"env":{{"ANTHROPIC_AUTH_TOKEN":"secret","ANTHROPIC_BASE_URL":"{upstream}"}}}}"#
-        );
-        conn.execute(
-            "INSERT INTO providers VALUES ('cur','claude',1,?1)",
-            [settings],
-        )
-        .expect("seed provider");
+        .expect("seed proxy_config");
         db
     }
 
-    /// 常用夹具：claude 全局开 + 已接管、监听 15721、上游 `upstream`。
-    fn seed_taken_over(temp: &TempDir, upstream: &str) -> PathBuf {
-        seed_db(temp, 15721, true, true, upstream)
+    /// 往库里插一个 provider 行。
+    fn seed_provider(db: &Path, id: &str, app_type: &str, is_current: bool, settings: &str) {
+        let conn = Connection::open(db).expect("open db");
+        conn.execute(
+            "INSERT INTO providers VALUES (?1,?2,?3,?4)",
+            rusqlite::params![id, app_type, i64::from(is_current), settings],
+        )
+        .expect("seed provider");
+    }
+
+    /// 写 live-state.json（4.x 的模式层）。
+    fn seed_live_state(temp: &TempDir, entries: &[(&str, &str, Option<&str>)]) {
+        let mut apps = serde_json::Map::new();
+        for (app_type, mode, route) in entries {
+            let mut app = serde_json::Map::new();
+            app.insert("mode".to_string(), Value::String((*mode).to_string()));
+            if let Some(route) = route {
+                app.insert("proxy_route".to_string(), Value::String((*route).to_string()));
+            }
+            apps.insert((*app_type).to_string(), Value::Object(app));
+        }
+        let value = serde_json::json!({ "version": 1, "apps": apps });
+        std::fs::write(
+            temp.path().join(".cc-switch").join("live-state.json"),
+            value.to_string(),
+        )
+        .expect("write live-state");
+    }
+
+    fn claude_settings(url: &str) -> String {
+        format!(r#"{{"env":{{"ANTHROPIC_AUTH_TOKEN":"secret","ANTHROPIC_BASE_URL":"{url}"}}}}"#)
     }
 
     fn resolver_for(temp: &TempDir) -> CcSwitchResolver {
@@ -364,10 +447,17 @@ mod tests {
         CcSwitchResolver::new(Some(temp.path().to_path_buf()))
     }
 
+    /// 4.x 现场：claude 走 proxy 模式、路由到 `route`，而 `is_current` 是**另一个**直连供应商。
+    ///
+    /// 这是本次改版的核心回归 —— 按 `is_current` 反查会显示成 `https://direct.example`。
     #[test]
-    fn resolve_maps_local_proxy_to_current_upstream() {
-        let temp = TempDir::new("ccswitch-ok");
-        seed_taken_over(&temp, "https://api.b.ai");
+    fn resolve_follows_the_live_route_not_is_current() {
+        let temp = TempDir::new("ccswitch-route");
+        let db = seed_db(&temp, "claude", 15721, true, false);
+        seed_provider(&db, "route-1", "claude", false, &claude_settings("https://api.b.ai"));
+        seed_provider(&db, "direct-1", "claude", true, &claude_settings("https://direct.example"));
+        seed_live_state(&temp, &[("claude", "proxy", Some("route-1"))]);
+
         let resolver = resolver_for(&temp);
         assert_eq!(
             resolver
@@ -377,11 +467,99 @@ mod tests {
         );
     }
 
+    /// 没有 live-state.json（旧版 cc-switch）：回落到 `is_current`，与改版前行为一致。
+    #[test]
+    fn resolve_falls_back_to_is_current_without_live_state() {
+        let temp = TempDir::new("ccswitch-legacy");
+        let db = seed_db(&temp, "claude", 15721, true, true);
+        seed_provider(&db, "direct-1", "claude", true, &claude_settings("https://direct.example"));
+
+        let resolver = resolver_for(&temp);
+        assert_eq!(
+            resolver
+                .resolve_upstream(AgentApp::Claude, "http://127.0.0.1:15721")
+                .as_deref(),
+            Some("https://direct.example")
+        );
+    }
+
+    /// direct 模式：客户端配置指回真实上游，`proxy_route` 不该被当成上游。
+    #[test]
+    fn direct_mode_ignores_the_stale_proxy_route() {
+        let temp = TempDir::new("ccswitch-direct");
+        let db = seed_db(&temp, "claude", 15721, true, false);
+        seed_provider(&db, "route-1", "claude", false, &claude_settings("https://stale.example"));
+        seed_provider(&db, "direct-1", "claude", true, &claude_settings("https://direct.example"));
+        // 退出 cc-switch 时会 detach：客户端写回直连、mode 仍写着 proxy —— 这里取更极端的
+        // 「mode 已改成 direct 但 proxy_route 还留着」。
+        seed_live_state(&temp, &[("claude", "direct", Some("route-1"))]);
+
+        let resolver = resolver_for(&temp);
+        // 地址匹配的仍是本地端口（理论上不会出现），此时必须取直连供应商，不能取残留路由。
+        assert_eq!(
+            resolver
+                .resolve_upstream(AgentApp::Claude, "http://127.0.0.1:15721")
+                .as_deref(),
+            Some("https://direct.example")
+        );
+    }
+
+    /// 路由 id 在库里查不到（provider 刚被删）：回落到 is_current，而不是整块失效。
+    #[test]
+    fn missing_route_provider_falls_back_to_is_current() {
+        let temp = TempDir::new("ccswitch-route-gone");
+        let db = seed_db(&temp, "claude", 15721, true, false);
+        seed_provider(&db, "direct-1", "claude", true, &claude_settings("https://direct.example"));
+        seed_live_state(&temp, &[("claude", "proxy", Some("gone-id"))]);
+
+        let resolver = resolver_for(&temp);
+        assert_eq!(
+            resolver
+                .resolve_upstream(AgentApp::Claude, "http://127.0.0.1:15721")
+                .as_deref(),
+            Some("https://direct.example")
+        );
+    }
+
+    /// 全局开关 `proxy_enabled` 为 0 不影响解析（4.x 里它只在服务器运行时为 1）。
+    ///
+    /// 历史 bug 同款：把它当硬条件会让功能在「开关列残留为 0」时整个空转，且不报错。
+    #[test]
+    fn global_proxy_flag_is_not_a_gate() {
+        let temp = TempDir::new("ccswitch-global-flag");
+        let db = seed_db(&temp, "claude", 15721, true, false);
+        seed_provider(&db, "direct-1", "claude", true, &claude_settings("https://direct.example"));
+
+        let resolver = resolver_for(&temp);
+        assert_eq!(
+            resolver
+                .resolve_upstream(AgentApp::Claude, "http://127.0.0.1:15721")
+                .as_deref(),
+            Some("https://direct.example")
+        );
+    }
+
+    #[test]
+    fn resolve_returns_none_when_the_app_is_not_taken_over() {
+        // 该 app 未被接管（enabled=0）：端口再对也不解析。
+        let temp = TempDir::new("ccswitch-off");
+        let db = seed_db(&temp, "claude", 15721, false, true);
+        seed_provider(&db, "direct-1", "claude", true, &claude_settings("https://direct.example"));
+
+        let resolver = resolver_for(&temp);
+        assert_eq!(
+            resolver.resolve_upstream(AgentApp::Claude, "http://127.0.0.1:15721"),
+            None
+        );
+    }
+
     #[test]
     fn resolve_returns_none_when_listen_port_mismatches() {
         // 会话连的是 9999，但 claude 代理监听 15721：不是经本代理，不解析。
         let temp = TempDir::new("ccswitch-port");
-        seed_taken_over(&temp, "https://api.b.ai");
+        let db = seed_db(&temp, "claude", 15721, true, false);
+        seed_provider(&db, "direct-1", "claude", true, &claude_settings("https://direct.example"));
+
         let resolver = resolver_for(&temp);
         assert_eq!(
             resolver.resolve_upstream(AgentApp::Claude, "http://127.0.0.1:9999"),
@@ -390,78 +568,32 @@ mod tests {
     }
 
     #[test]
-    fn resolve_returns_none_when_proxy_disabled_for_app() {
-        // 该 app 未被接管（enabled=0），即使全局服务器开着也不解析。
-        let temp = TempDir::new("ccswitch-off");
-        seed_db(&temp, 15721, true, false, "https://api.b.ai");
-        let resolver = resolver_for(&temp);
-        assert_eq!(
-            resolver.resolve_upstream(AgentApp::Claude, "http://127.0.0.1:15721"),
-            None
-        );
-    }
-
-    #[test]
-    fn resolve_returns_none_when_global_server_off_even_if_app_enabled() {
-        // 全局服务器关（proxy_enabled=0）但本 app 残留 enabled=1：服务器没在转发，不解析。
-        let temp = TempDir::new("ccswitch-global-off");
-        seed_db(&temp, 15721, false, true, "https://api.b.ai");
-        let resolver = resolver_for(&temp);
-        assert_eq!(
-            resolver.resolve_upstream(AgentApp::Claude, "http://127.0.0.1:15721"),
-            None
-        );
-    }
-
-    #[test]
-    fn resolve_is_app_scoped_codex_proxy_disabled() {
+    fn resolve_is_app_scoped() {
+        // claude 被接管、codex 没有：同一个地址对 codex 不解析（按 app 分流）。
         let temp = TempDir::new("ccswitch-codex");
-        seed_taken_over(&temp, "https://api.b.ai");
+        let db = seed_db(&temp, "claude", 15721, true, false);
+        seed_db(&temp, "codex", 15721, false, false);
+        seed_provider(&db, "claude-direct", "claude", true, &claude_settings("https://api.b.ai"));
+        seed_provider(
+            &db,
+            "codex-direct",
+            "codex",
+            true,
+            r#"{"auth":{},"config":"model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://api.deepseek.com\"\n"}"#,
+        );
+        seed_live_state(&temp, &[("claude", "proxy", None), ("codex", "direct", None)]);
+
         let resolver = resolver_for(&temp);
-        // codex 的两开关都是 0，同样地址不解析（按 app 分流）。
+        assert_eq!(
+            resolver
+                .resolve_upstream(AgentApp::Claude, "http://127.0.0.1:15721")
+                .as_deref(),
+            Some("https://api.b.ai")
+        );
         assert_eq!(
             resolver.resolve_upstream(AgentApp::Codex, "http://127.0.0.1:15721"),
             None
         );
-    }
-
-    /// 在临时目录里造一份「codex 已接管」的库：codex provider 的上游写在 config TOML 里。
-    fn seed_codex_taken_over(temp: &TempDir, config_toml: &str) -> PathBuf {
-        let root = temp.path().join(".cc-switch");
-        std::fs::create_dir_all(&root).expect("create root");
-        let db = root.join("cc-switch.db");
-        let conn = Connection::open(&db).expect("create db");
-        conn.execute_batch(
-            r#"
-            CREATE TABLE proxy_config (
-                app_type TEXT PRIMARY KEY, listen_address TEXT, listen_port INTEGER,
-                proxy_enabled INTEGER, enabled INTEGER);
-            CREATE TABLE providers (id TEXT, app_type TEXT, is_current INTEGER, settings_config TEXT);
-            "#,
-        )
-        .expect("create schema");
-        conn.execute(
-            "INSERT INTO proxy_config VALUES ('codex','127.0.0.1',15721,1,1)",
-            [],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO proxy_config VALUES ('claude','127.0.0.1',15721,1,0)",
-            [],
-        )
-        .unwrap();
-        // settings_config 与真实库同形：auth（API key）+ config（TOML 文本）两个兄弟字段。
-        let settings = serde_json::json!({
-            "auth": {"OPENAI_API_KEY": "secret"},
-            "config": config_toml,
-        })
-        .to_string();
-        conn.execute(
-            "INSERT INTO providers VALUES ('cur','codex',1,?1)",
-            [settings],
-        )
-        .expect("seed provider");
-        db
     }
 
     #[test]
@@ -469,10 +601,15 @@ mod tests {
         // 回归：codex 的 provider 没有 env 块，早先只读 env.ANTHROPIC_BASE_URL 会让
         // upstream 恒为 None —— 表现为 tooltip 的 Endpoint 一直停在本地代理地址。
         let temp = TempDir::new("ccswitch-codex-ok");
-        seed_codex_taken_over(
-            &temp,
-            "model_provider = \"custom\"\n\n[model_providers.custom]\nbase_url = \"https://api.deepseek.com\"\n",
+        let db = seed_db(&temp, "codex", 15721, true, false);
+        seed_provider(
+            &db,
+            "codex-route",
+            "codex",
+            true,
+            r#"{"auth":{"OPENAI_API_KEY":"secret"},"config":"model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://api.deepseek.com\"\n"}"#,
         );
+
         let resolver = resolver_for(&temp);
         assert_eq!(
             resolver
@@ -485,7 +622,15 @@ mod tests {
     #[test]
     fn resolve_returns_none_when_codex_config_has_no_base_url() {
         let temp = TempDir::new("ccswitch-codex-nourl");
-        seed_codex_taken_over(&temp, "model_provider = \"openai\"\n");
+        let db = seed_db(&temp, "codex", 15721, true, false);
+        seed_provider(
+            &db,
+            "codex-route",
+            "codex",
+            true,
+            r#"{"auth":{},"config":"model_provider = \"openai\"\n"}"#,
+        );
+
         let resolver = resolver_for(&temp);
         // 监听地址命中但上游读不到：宁可回落本地地址（前端 displayEndpoint 会退到 base_url），
         // 也不能瞎猜一个。
@@ -497,9 +642,13 @@ mod tests {
 
     #[test]
     fn cache_holds_stale_value_within_ttl() {
-        // 命中后结果被缓存：改库内 provider 上游，TTL 内仍返回旧值。
+        // 命中后结果被缓存：改 live-state 的路由，TTL 内仍返回旧值（切换最多延迟 5s）。
         let temp = TempDir::new("ccswitch-cache");
-        let db = seed_taken_over(&temp, "https://first.example");
+        let db = seed_db(&temp, "claude", 15721, true, false);
+        seed_provider(&db, "route-1", "claude", false, &claude_settings("https://first.example"));
+        seed_provider(&db, "route-2", "claude", true, &claude_settings("https://second.example"));
+        seed_live_state(&temp, &[("claude", "proxy", Some("route-1"))]);
+
         let resolver = resolver_for(&temp);
         assert_eq!(
             resolver
@@ -507,20 +656,34 @@ mod tests {
                 .as_deref(),
             Some("https://first.example")
         );
-        // 直连库改上游（模拟 cc-switch 里切了 provider）。
-        let conn = Connection::open(&db).unwrap();
-        conn.execute(
-            "UPDATE providers SET settings_config='{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://second.example\"}}'",
-            [],
-        )
-        .unwrap();
-        drop(conn);
-        // 仍在 5s TTL 内：返回缓存的旧值，而不是读新库。
+        // 模拟用户在 cc-switch 里切了路由。
+        seed_live_state(&temp, &[("claude", "proxy", Some("route-2"))]);
         assert_eq!(
             resolver
                 .resolve_upstream(AgentApp::Claude, "http://127.0.0.1:15721")
                 .as_deref(),
             Some("https://first.example")
+        );
+    }
+
+    #[test]
+    fn broken_live_state_falls_back_to_is_current() {
+        // live-state.json 坏了不能整块失效：回落到 is_current（旧行为）。
+        let temp = TempDir::new("ccswitch-broken-state");
+        let db = seed_db(&temp, "claude", 15721, true, false);
+        seed_provider(&db, "direct-1", "claude", true, &claude_settings("https://direct.example"));
+        std::fs::write(
+            temp.path().join(".cc-switch").join("live-state.json"),
+            "{ this is not json",
+        )
+        .unwrap();
+
+        let resolver = resolver_for(&temp);
+        assert_eq!(
+            resolver
+                .resolve_upstream(AgentApp::Claude, "http://127.0.0.1:15721")
+                .as_deref(),
+            Some("https://direct.example")
         );
     }
 

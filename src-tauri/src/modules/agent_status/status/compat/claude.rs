@@ -170,6 +170,10 @@ fn provider_base_url(provider: Provider, cwd: Option<&Path>) -> Option<String> {
         // 穷尽 match 强制的分支（`Provider` 是闭包枚举）。Qoder 的 endpoint 不由这里读：
         // 它没有可配的 endpoint 字段，走 `compat::qoder` 自己的身份常量。本文件与它互不引用。
         Provider::Qoder => None,
+        // 同上：WorkBuddy 的配置是 `~/.workbuddy-ai/settings.json` 的 `env.CODEBUDDY_BASE_URL`，
+        // 由 `compat::workbuddy::workbuddy_base_url` 自己读 —— 两家配置文件不同名、不同目录，
+        // 放进同一张路径表迟早会串味。
+        Provider::Workbuddy => None,
     };
 
     from_settings
