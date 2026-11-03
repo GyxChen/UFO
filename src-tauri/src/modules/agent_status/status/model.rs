@@ -9,6 +9,7 @@ pub enum Provider {
     Codex,
     Qoder,
     Workbuddy,
+    Deepseek,
 }
 
 impl Provider {
@@ -21,11 +22,16 @@ impl Provider {
             // 别名只收产品名本身 —— 引擎名 `codebuddy` 刻意不认，避免把独立 CLI 的会话
             // 混进桌面端这盏灯（两者的会话目录与端点都可能不同）。
             "workbuddy" | "workbuddy-ai" => Some(Self::Workbuddy),
+            // DeepSeek Harness（桌面 / Web 端，会话记录在 `~/.dsh`）。别名收产品缩写 `dsh`：
+            // 那是它自己的 CLI 名字，用户最先会敲的就是这个。
+            // ⚠️ 它**没有** hook：这一路的 `--provider deepseek` 只会得到一条明确的
+            // `no hook adapter`，事件由 `status::deepseek_harness` 从投影缓存里采集。
+            "deepseek" | "deepseek-harness" | "dsh" => Some(Self::Deepseek),
             _ => None,
         }
     }
 
-    /// provider 的稳定字符串写法（`"claude"` / `"codex"` / `"qoder"` / `"workbuddy"`）。
+    /// provider 的稳定字符串写法（`"claude"` / `"codex"` / `"qoder"` / `"workbuddy"` / `"deepseek"`）。
     ///
     /// 会话 key、存档表里的 `provider` 列都用它，避免各处各写一份 match。
     pub fn as_str(&self) -> &'static str {
@@ -34,6 +40,7 @@ impl Provider {
             Provider::Codex => "codex",
             Provider::Qoder => "qoder",
             Provider::Workbuddy => "workbuddy",
+            Provider::Deepseek => "deepseek",
         }
     }
 
@@ -47,6 +54,8 @@ impl Provider {
     /// `function_call` / `function_call_result`，`providerData` 里只有模型名，**没有任何
     /// token 数值**（实测）。硬塞进 `TokenTracker` 只会解析出 0，不如不登记 —— token 行
     /// 自然不显示，这属于已知降级，见 `reference/doc/rule/agent-status-hooks.md`。
+    /// DeepSeek Harness 的会话是**多帧 zstd** 的 `session.v4.jsonl.zstd`，格式不同；
+    /// 它的用量由 `status::deepseek_harness` 直接从投影缓存里读（DSH 有真值，不必解析日志）。
     pub fn uses_claude_transcript(&self) -> bool {
         matches!(self, Provider::Claude | Provider::Qoder)
     }
@@ -318,6 +327,9 @@ mod tests {
         assert_eq!(Provider::parse("workbuddy"), Some(Provider::Workbuddy));
         assert_eq!(Provider::parse("workbuddy-ai"), Some(Provider::Workbuddy));
         assert_eq!(Provider::parse("WorkBuddy"), Some(Provider::Workbuddy));
+        assert_eq!(Provider::parse("deepseek"), Some(Provider::Deepseek));
+        assert_eq!(Provider::parse("deepseek-harness"), Some(Provider::Deepseek));
+        assert_eq!(Provider::parse("DSH"), Some(Provider::Deepseek));
     }
 
     #[test]
@@ -335,6 +347,7 @@ mod tests {
         assert_eq!(session_key(Provider::Codex, "abc"), "codex:abc");
         assert_eq!(session_key(Provider::Qoder, "abc"), "qoder:abc");
         assert_eq!(session_key(Provider::Workbuddy, "abc"), "workbuddy:abc");
+        assert_eq!(session_key(Provider::Deepseek, "abc"), "deepseek:abc");
     }
 
     #[test]
@@ -345,6 +358,8 @@ mod tests {
         assert!(!Provider::Codex.uses_claude_transcript());
         // WorkBuddy 的日志是自家结构、且不带 token 数值：不登记，token 行自然不显示。
         assert!(!Provider::Workbuddy.uses_claude_transcript());
+        // DeepSeek Harness 是 zstd 帧流、且用量由投影缓存给：同样不登记。
+        assert!(!Provider::Deepseek.uses_claude_transcript());
     }
 
     #[test]

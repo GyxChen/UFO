@@ -174,6 +174,9 @@ fn provider_base_url(provider: Provider, cwd: Option<&Path>) -> Option<String> {
         // 由 `compat::workbuddy::workbuddy_base_url` 自己读 —— 两家配置文件不同名、不同目录，
         // 放进同一张路径表迟早会串味。
         Provider::Workbuddy => None,
+        // DeepSeek Harness 的 endpoint 不按固定 key 从某个文件里取：它跟着**会话选的 provider**
+        // 走，由 `compat::deepseek_harness::resolve_endpoint` 求值，采集器直接写进事件。
+        Provider::Deepseek => None,
     };
 
     from_settings

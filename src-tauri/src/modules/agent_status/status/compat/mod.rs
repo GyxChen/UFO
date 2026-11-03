@@ -23,6 +23,7 @@
 
 pub(crate) mod claude;
 pub(crate) mod codex;
+pub(crate) mod deepseek_harness;
 pub(crate) mod qoder;
 pub(crate) mod workbuddy;
 
@@ -138,6 +139,10 @@ pub(crate) fn adapter_for(provider: Provider) -> Option<&'static dyn HookAdapter
         // WorkBuddy（桌面端，引擎是 CodeBuddy）的 hook 覆盖完备：生命周期四类 + 授权类都有，
         // 走完整 hook 链路。见 `compat::workbuddy` 的模块文档。
         Provider::Workbuddy => Some(&workbuddy::WorkbuddyAdapter),
+        // DeepSeek Harness 没有「事件触发跑一条外部命令」这个扩展点（它的扩展面是 cordis 插件），
+        // 因此**没有适配器**：事件由 `status::deepseek_harness` 从它自己写的会话投影缓存里采集。
+        // 谁照着别家给它配了 hook，会拿到一条明确的 `no hook adapter`，而不是假装收下。
+        Provider::Deepseek => None,
     }
 }
 
@@ -297,6 +302,9 @@ pub(crate) fn base_url_env_names(provider: Provider) -> &'static [&'static str] 
         // WorkBuddy 的 endpoint 由 `CODEBUDDY_BASE_URL` 决定（settings 的 `env` 块同名 key）；
         // 未配置时由 `compat::workbuddy` 回落到它自己的身份常量，因此这里只报环境变量名。
         Provider::Workbuddy => &[workbuddy::WORKBUDDY_BASE_URL_KEY],
+        // DeepSeek Harness 的 endpoint 不是环境变量决定的：它跟着会话选的 provider 走，
+        // 由 `compat::deepseek_harness::resolve_endpoint` 求值（profile 覆盖 → 目录表 → 身份常量）。
+        Provider::Deepseek => &[],
     }
 }
 
@@ -658,6 +666,20 @@ mod tests {
         assert_eq!(
             base_url_env_names(Provider::Workbuddy),
             &[workbuddy::WORKBUDDY_BASE_URL_KEY]
+        );
+        // DeepSeek Harness 的 endpoint 跟着会话选的 provider 走，不由环境变量决定。
+        assert!(base_url_env_names(Provider::Deepseek).is_empty());
+    }
+
+    /// DeepSeek Harness **没有 hook 适配器**，这是它的真实形态，不是漏登记。
+    ///
+    /// 反向护栏 —— 哪天有人给它补一个「什么都吃、什么都归一成 Running」的适配器，
+    /// 就等于凭空造出一条和投影采集器互顶的第二事件源（灯态会来回跳）。
+    #[test]
+    fn deepseek_harness_has_no_hook_adapter_by_design() {
+        assert!(
+            adapter_for(Provider::Deepseek).is_none(),
+            "DSH 的事件只能来自投影缓存；给它加适配器等于开第二条事件源"
         );
     }
 

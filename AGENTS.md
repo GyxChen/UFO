@@ -4,7 +4,7 @@ Tauri 2 + Vue 3 + Tailwind v4 的桌面 App。UI 设计走 `ui-ux-pro-max` skill
 
 ## 项目概览
 
-UFO 是一块**可拼装的悬浮窗**：显示 Claude / Codex / Qoder / WorkBuddy 等 agent 的运行状态灯，悬停展示 endpoint、token 用量与流程脚本拓展字段；主窗负责配置。
+UFO 是一块**可拼装的悬浮窗**：显示 Claude / Codex / Qoder / WorkBuddy / DeepSeek Harness 等 agent 的运行状态灯，悬停展示 endpoint、token 用量与流程脚本拓展字段；主窗负责配置。
 
 - 六扇窗口分两种生命周期。**常驻三窗**在 `src-tauri/tauri.conf.json` 里声明：`floating` 状态灯（默认 45×45、透明、alwaysOnTop）、`main` 设置主窗（实色哑光）、`tooltip` 悬停信息窗（`focusable: false` + 点击穿透 + 置顶）——这三扇关窗 = 隐藏，进程与窗口都留着。
 - **独立面板窗不在 conf 里声明**：`script-editor` 整窗编辑脚本、`status-log` 转灯日志完整链路、`plugin-log` 插件日志，由 `src-tauri/src/panel_window.rs` 的 `open_panel_window` **按需建、关窗即销毁**（声明即建窗 = 每扇隐藏窗各占一个 WebView2 renderer，实测 85~105 MB，是本次改造要省掉的常驻内存）。每扇窗的身份与几何写在它自己的契约文件（`lib/script-editor-window.ts`、`modules/agent-status/lib/status-log-window.ts`、`lib/plugin-log-window.ts` 里的 `*_WINDOW`），不在 conf 里。外壳 `components/ui/PanelWindow.vue`（圆角实色面板 + 与主窗同版式的标题栏：左端 UFO 图标 + 名字 + 本窗标题，右端 × 关闭），来回协议 `lib/panel-window.ts`（数据两段：建窗时暂存供窗口自取 + 后续 open 走事件；「我关了」由宿主在 `Destroyed` 时代为回报发起方），视图登记 `src/windows/index.ts`，label / 权限 / 几何的同源护栏 `src/windows/panel-windows.spec.ts`。它们不挂模块格子，因此**不参与 `activateModules`**（见悬浮窗 guide §9.1）。
@@ -19,7 +19,7 @@ UFO 是一块**可拼装的悬浮窗**：显示 Claude / Codex / Qoder / WorkBud
 | --- | --- |
 | 悬浮窗外壳 / 模块契约 / 格子与缩放 / Rust 侧 / 新增组件步骤 | `reference/doc/guide/floating-module-guide.md` |
 | 视觉 token、主窗导航与版面（tips 角标、两级 tab、`fill` 高度链） | `reference/doc/rule/visual-style.md` |
-| 平台 hook 契约、灯态语义与子代理红线、Codex rollout | `reference/doc/rule/agent-status-hooks.md` |
+| 平台 hook 契约、灯态语义与子代理红线、Codex rollout、DSH 会话投影 | `reference/doc/rule/agent-status-hooks.md` |
 | 会话数据链：token / base_url / prompt 采集、会话存档 | `reference/doc/rule/agent-status-session-data.md` |
 | Endpoint 档案、代理解析器、QuickJS 流程脚本沙盒 | `reference/doc/rule/agent-status-endpoint-flow.md` |
 | 接入一个新平台（改动清单与验收） | `reference/doc/guide/agent-status-platform-onboarding-guide.md` |

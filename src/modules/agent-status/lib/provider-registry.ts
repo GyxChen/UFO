@@ -1,6 +1,7 @@
 import claudeIcon from '@/assets/icon/claude.svg'
 import codexIcon from '@/assets/icon/codex.svg'
 import codexIconLight from '@/assets/icon/codex-light.svg'
+import deepseekIcon from '@/assets/icon/deepseek.svg'
 import qoderIcon from '@/assets/icon/qoder.svg'
 import qoderIconLight from '@/assets/icon/qoder-light.svg'
 import workbuddyIcon from '@/assets/icon/workbuddy.svg'
@@ -36,6 +37,9 @@ const PROVIDER_REGISTRY: Record<string, ProviderMeta> = {
   qoder: { label: 'Qoder', icon: qoderIcon, iconLight: qoderIconLight },
   // WorkBuddy 的 mark 是品牌绿底 + 白色图形：两档都读得清，浅色档复用同一份资源。
   workbuddy: { label: 'WorkBuddy', icon: workbuddyIcon, iconLight: workbuddyIcon },
+  // DeepSeek Harness：蓝底白鲸，两档共用一份资源。label 取短名而非全称 ——
+  // 提示窗的「平台」那一行是定宽值列，`DeepSeek Harness` 会顶出去。
+  deepseek: { label: 'DeepSeek', icon: deepseekIcon, iconLight: deepseekIcon },
 }
 
 /**

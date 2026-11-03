@@ -42,6 +42,7 @@ pub enum AgentApp {
     Codex,
     Qoder,
     Workbuddy,
+    Deepseek,
 }
 
 impl AgentApp {
@@ -51,6 +52,7 @@ impl AgentApp {
             Provider::Codex => Self::Codex,
             Provider::Qoder => Self::Qoder,
             Provider::Workbuddy => Self::Workbuddy,
+            Provider::Deepseek => Self::Deepseek,
         }
     }
 }

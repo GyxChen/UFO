@@ -122,7 +122,7 @@ UFO 内核只认 8 种语义（`AgentEventKind`，`status/model.rs`）。平台�
 
 | 状态 | hook 路径 | 日志采集路径 | UFO 的退化行为 |
 |---|---|---|---|
-| **Endpoint（`base_url`）** | ❌ 不从 payload 取 | ❌ 同左 | 从**平台自己的配置文件**读（Claude 读 `settings.json` 的 `env.ANTHROPIC_BASE_URL`，Codex 读 `config.toml` 的 `model_provider → base_url`，WorkBuddy 读 `~/.workbuddy-ai/settings.json` 的 `env.CODEBUDDY_BASE_URL`），环境变量兜底。取不到就不显示 Endpoint 行（WorkBuddy 例外：回落到身份常量，理由见 `../rule/agent-status-hooks.md`） |
+| **Endpoint（`base_url`）** | ❌ 不从 payload 取 | ❌ 同左 | 从**平台自己的配置文件**读（Claude 读 `settings.json` 的 `env.ANTHROPIC_BASE_URL`，Codex 读 `config.toml` 的 `model_provider → base_url`，WorkBuddy 读 `~/.workbuddy-ai/settings.json` 的 `env.CODEBUDDY_BASE_URL`），环境变量兜底。取不到就不显示 Endpoint 行（WorkBuddy 例外：回落到身份常量；DeepSeek Harness 例外：跟着会话选的 provider 走，读 profile patch 覆盖值与内置目录表，见 `../rule/agent-status-hooks.md`） |
 | 上游真实地址 | 可选 | 可选 | 经「代理解析器」反查（cc-switch 等），见 §8 第 7* 步 |
 | 模型 / 用量明细 | ❌ | 部分 | token 由 UFO 侧解析 transcript / 日志得到，平台不用报 |
 | `waiting_reason`（等人操作的原文理由） | 可选 | ❌ | 只有 payload 里带（如 Codex 审批理由）才显示；⚠️ **不要塞进 `prompt`**，那会覆盖用户真正的提问 |
@@ -191,6 +191,8 @@ $exe = "E:\workspace\AIProjects\ufo\src-tauri\target\debug\tauri-app.exe"
 
 选路判据：**平台的事件能覆盖生命周期吗？** Codex 的教训（实测）是三条 —— 没有错误类事件（429/502 不触发任何 hook）、中断路径不触发、且 hook 会**静默失效**（一段时间一次都不调用、四处日志无报错）。任一条命中就走路径 B，hook 只留极窄的补漏口子。
 
+📌 还有一种更彻底的情形：**平台根本没有 hook 这个扩展点**。DeepSeek Harness 就是 —— 它的扩展面是 cordis 插件，「配置一条命令、事件触发时执行」在那里不存在。这种平台连补漏口子都不用留：`compat::adapter_for(Provider::Deepseek)` 直接返回 `None`（谁配了 hook 会拿到明确的 `no hook adapter`），事件全部由路径 B 的采集器从**会话投影缓存**里读（`status/deepseek_harness.rs`，范本比 `codex_rollout.rs` 简单：数据源是一份整份快照而非追加日志）。
+
 ## 8. 路径 A：有 hook 能力的平台
 
 表 T3 按**编译错误暴露的顺序**排列 —— 前一步的报错会正好点名下一步，照着走不会漏。
@@ -228,7 +230,7 @@ fn adapt(&self, payload: &Value, ctx: &AdaptContext<'_>) -> Result<Option<Adapte
 
 `status/compat/` 对外只有两样东西：`HookAdapter` trait 与 `adapter_for(provider)` 注册表（表 T3 的第 3 步）。除此之外，目录内的分工是硬约定：
 
-- `claude.rs` / `codex.rs` / `qoder.rs` / `workbuddy.rs` **互不引用**，各自独占自己平台的全部知识：字段别名表、事件名表、`base_url` 来源、提问的提取与裁剪、子代理 `agent_id` 的判定。⚠️ **共用一张表 = 改一个平台会静默带偏另一个平台的灯** —— 几家的事件名与注入模板恰好长得都不一样（WorkBuddy 与 Claude 甚至同源到事件名几乎一致），这种回归一旦种下极难复现。
+- `claude.rs` / `codex.rs` / `qoder.rs` / `workbuddy.rs` / `deepseek_harness.rs` **互不引用**，各自独占自己平台的全部知识：字段别名表、事件名表、`base_url` 来源、提问的提取与裁剪、子代理 `agent_id` 的判定。⚠️ **共用一张表 = 改一个平台会静默带偏另一个平台的灯** —— 几家的事件名与注入模板恰好长得都不一样（WorkBuddy 与 Claude 甚至同源到事件名几乎一致），这种回归一旦种下极难复现。⚠️ 没有 hook 的平台（DeepSeek Harness）把同样的知识落在**采集侧**的那一对文件里（`compat/<x>.rs` 存平台知识 + `status/<x>.rs` 存发现/去重），边界规则不变。
 - `compat/mod.rs` 只放**与平台无关**的通用工具：多别名取值、事件名归一化（`normalize_event_name`）、未知事件兜底（`fallback_kind`）、错误短路判定（`error_code` / `outcome`）、裁剪额度、`agent_id` / `transcript_path` 提取，以及下面那个提问标签引擎（`apply_tag_rules` / `build_tag_rules`）。
 - 一段代码该写在哪儿，只问一句：**它知不知道自己是哪个平台？** 知道就留在 `<platform>.rs`，不知道才配进 `mod.rs`。
 
@@ -281,6 +283,7 @@ const PROVIDER_REGISTRY: Record<string, ProviderMeta> = {
   codex:  { label: 'Codex',  icon: codexIcon,  iconLight: codexIconLight },
   qoder:  { label: 'Qoder',  icon: qoderIcon,  iconLight: qoderIconLight },
   workbuddy: { label: 'WorkBuddy', icon: workbuddyIcon, iconLight: workbuddyIcon },
+  deepseek: { label: 'DeepSeek', icon: deepseekIcon, iconLight: deepseekIcon },
 }
 ```
 
@@ -358,7 +361,7 @@ rg -n "light_for_kind" src-tauri/src
 
 **相关文档**（路径相对本文件所在的 `reference/doc/guide/`）：
 
-- `../rule/agent-status-hooks.md` —— 已接入平台（Claude / Codex / Qoder / WorkBuddy）的 payload 实录、Codex 的 rollout 读法、指示灯语义与子代理红线
+- `../rule/agent-status-hooks.md` —— 已接入平台（Claude / Codex / Qoder / WorkBuddy / DeepSeek Harness）的 payload 实录、Codex 的 rollout 读法与 DSH 的投影读法、指示灯语义与子代理红线
 - `../rule/agent-status-session-data.md` —— token / `base_url` / `prompt` 的采集链路、代理解析器、会话存档
 - `../rule/agent-status-endpoint-flow.md` —— 信息卡拓展与 QuickJS 流程脚本沙盒
 - `../rule/visual-style.md` —— 视觉 token 与主窗/悬浮窗版面约定

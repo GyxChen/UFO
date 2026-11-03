@@ -1,5 +1,6 @@
 mod codex_rollout;
 mod compat;
+mod deepseek_harness;
 mod hook;
 mod kernel;
 mod lines;
@@ -47,6 +48,7 @@ pub(crate) use model::SessionPhase;
 pub(crate) use model::StatusSource;
 
 use codex_rollout::{BaselineEffect, CodexRolloutWatcher};
+use deepseek_harness::DeepseekHarnessWatcher;
 use tokens::TokenTracker;
 
 // 转灯日志：`mod log` 私有，外部（`settings.rs` 转发配置、组合根注册命令）都通过这里点名。
@@ -265,6 +267,8 @@ fn monitor_loop<R: Runtime + 'static>(app: AppHandle<R>, state: StatusState) {
     let mut tokens = TokenTracker::new();
     // Codex 的事件源：读它自己写的 rollout（hook 实测不可靠），同样由 monitor 独占。
     let mut codex_rollout = CodexRolloutWatcher::new();
+    // DeepSeek Harness 的事件源：读它自己写的会话投影缓存（它没有 hook，见 compat 模块文档）。
+    let mut deepseek = DeepseekHarnessWatcher::new();
     // 上一轮快照的「上游签名」：会话 key → 解析出的 upstream_url。
     // 用于在 cc-switch 里手动切了 provider（无新 hook 事件）时，也能把新上游推到前端。
     let mut last_upstream_sig: Vec<(String, Option<String>)> = Vec::new();
@@ -344,6 +348,25 @@ fn monitor_loop<R: Runtime + 'static>(app: AppHandle<R>, state: StatusState) {
             }
         }
 
+        // DeepSeek Harness：同样在 inbox 之前 —— 它读的是「已发生的事实」的投影，
+        // 与 rollout 同理，放后手才压得住由「文件在长」推出的绿。
+        let projection = deepseek.poll();
+        for event in projection.events {
+            changed |= apply_status_event(
+                &app,
+                &state,
+                &mut tokens,
+                &mut codex_rollout,
+                EventSource::Projection,
+                event,
+            );
+        }
+        for (key, totals) in projection.tokens {
+            if let Ok(mut registry) = state.registry.lock() {
+                changed |= registry.set_tokens(&key, totals);
+            }
+        }
+
         changed |= consume_inbox(
             &app,
             &inbox,
@@ -417,6 +440,7 @@ fn monitor_loop<R: Runtime + 'static>(app: AppHandle<R>, state: StatusState) {
                     let live: HashSet<String> = registry.live_keys();
                     tokens.retain(|key| live.contains(key));
                     codex_rollout.retain(|key| live.contains(key));
+                    deepseek.retain(|key| live.contains(key));
                 }
             }
             // 日志按天 / 按量回收（与清理同频；`sweep` 内部还有一道 5 秒限流）。
@@ -534,6 +558,8 @@ enum EventSource {
     Hook,
     /// Codex rollout 巡检器合成的事件。
     Rollout,
+    /// DeepSeek Harness 投影采集器合成的事件。
+    Projection,
 }
 
 impl EventSource {
@@ -542,6 +568,7 @@ impl EventSource {
         match self {
             EventSource::Hook => "hook",
             EventSource::Rollout => "rollout",
+            EventSource::Projection => "projection",
         }
     }
 }

@@ -78,6 +78,8 @@ Codex 的 token **不在 `tokens.rs`**（那个文件只管 Claude 系 transcrip
 
 rollout 链路的其余部分（发现/播种/增量/去抖）见接入指南 §9 与 hooks 篇「Codex」节。
 
+📌 **DeepSeek Harness 的用量也不走 `tokens.rs`**：它由 `status/deepseek_harness.rs` 从会话投影的 `rows.tokenUsage.val.totals` 里直接读，同样是**会话级累计值**（取 max 即地板），字段口径与 Anthropic 同向（`uncachedInputTokens` 不含缓存、`cacheReadTokens` / `cacheWriteTokens` 单列），因此四个字段一一映射、**不用**像 Codex 那样把缓存减出来。当前提问同理：来自投影的 `turnOutline.turns[].prompt`，不走 hook。
+
 ### 2.4 token 地板：`merge_token_floor`
 
 `set_tokens` 写入时**逐字段取 max**（`kernel.rs::merge_token_floor`），而不是整份替换。副作用是「数字只增不减」，与 `tokens.rs` 既有的取舍一致 —— 这是刻意的：宁可留着历史值，也不要屏上的数字凭空变小。§4 的存档 seed 复用的就是这同一个地板（seed 非零时先灌地板，`claude --resume` 瞬间就显示历史值，不必等重扫）。
@@ -102,7 +104,7 @@ rollout 链路的其余部分（发现/播种/增量/去抖）见接入指南 §
 
 | 字段 | 来源（要点，详见 hooks 篇） | 进入会话后的处理 |
 |---|---|---|
-| `base_url` | **配置文件优先**（Claude 系：用户级 → 项目级 → 项目本地 settings 的 `env.ANTHROPIC_BASE_URL`，后者覆盖前者，`cwd` 取自 payload）；**环境变量兜底**。Codex 读 `$CODEX_HOME/config.toml` | 只按名字取那一个 key；⚠️ **`env` 块里的 token 绝不读取**；不脱敏、仅 trim；上限 4096 |
+| `base_url` | **配置文件优先**（Claude 系：用户级 → 项目级 → 项目本地 settings 的 `env.ANTHROPIC_BASE_URL`，后者覆盖前者，`cwd` 取自 payload）；**环境变量兜底**。Codex 读 `$CODEX_HOME/config.toml`。DeepSeek Harness 按**会话选的 provider** 求值：profile patch 的 `baseURL` → 内置目录表 → 身份常量 | 只按名字取那一个 key；⚠️ **`env` 块里的 token 绝不读取**；不脱敏、仅 trim；上限 4096 |
 | `prompt` | **仅**「用户提交提问」事件的 payload `prompt`；`UserPromptExpansion` 的展开模板文本**不认**（否则会覆盖用户真正的提问）；Qoder `/goal` 轮靠标签引擎 `extract` 只留 `<untrusted_objective>` 正文 | 先过通用标签引擎，再 trim + 截断；上限 4000 **字符**（按字符切，绝不按字节 —— 按字节会把多字节字符截断） |
 
 - **同轮继承**：同一轮里后续事件（工具调用等）不带这两个字段，由 `kernel.rs` 用 `.or(previous_*)` 沿用上一值；**下一次提交**才覆盖。表现就是提示窗永远显示最近一次用户手输的提问。

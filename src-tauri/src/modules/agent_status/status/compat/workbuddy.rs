@@ -10,9 +10,11 @@
 //!
 //! ## hook 配在哪
 //!
-//! 用户级配置就是桌面端的 settings：`~/.workbuddy-ai/settings.json` 的 `hooks` 键
-//! （引擎读 `CODEBUDDY_CONFIG_DIR`，桌面端把它指到 `.workbuddy-ai`）。格式与 Claude Code
+//! 用户级配置就是桌面端的 settings：`<配置根>/settings.json` 的 `hooks` 键
+//! （引擎读 `CODEBUDDY_CONFIG_DIR`，桌面端把它指到自己的配置根）。格式与 Claude Code
 //! 同形：`{ "hooks": { "<EventName>": [ { "hooks": [ { "type": "command", "command": "…" } ] } ] } }`。
+//! ⚠️ 本机可能同时装着两份（见 [`CONFIG_ROOTS`]）：`.workbuddy` 与 `.workbuddy-ai`
+//! **各读各的 settings**，hook 也得分别写进两份，只配一份就只有那一直亮。
 //! ⚠️ 这里**只写配置位置**，不改用户文件；具体命令见
 //! `reference/doc/rule/agent-status-hooks.md` 的 WorkBuddy 一节。
 //!
@@ -28,7 +30,7 @@
 //! 1. **工具失败不是会话失败**：`PostToolUseFailure` 带 `error`（工具没跑成的正文，如路径不存在），
 //!    按通用规则「有 error 即判失败」会让每次工具报错闪一下红灯。故这一个事件**不读错误字段**，
 //!    真正的本轮出错仍由 `StopFailure` 转红。
-//! 2. **拿不到 token 数值**：会话日志（`~/.workbuddy-ai/projects/<项目>/<session>.jsonl`）里
+//! 2. **拿不到 token 数值**：会话日志（`<配置根>/projects/<项目>/<session>.jsonl`）里
 //!    `providerData` 只有模型名，没有任何 usage 数值，所以 `uses_claude_transcript()` 为 false，
 //!    tooltip 的 token 行不显示。这是已知降级，不是 bug。
 //! 3. **endpoint 要自己读配置**：WorkBuddy 的 API 地址由 `env.CODEBUDDY_BASE_URL` 决定
@@ -105,6 +107,11 @@ impl HookAdapter for WorkbuddyAdapter {
             classify(&normalized, notification_type.as_deref())
         };
 
+        // transcript 里带着「这条会话属于哪个安装」（`…/.workbuddy[-ai]/projects/…`），
+        // endpoint 的配置根要跟着它走：两份安装各有一份 settings，读错那份就是把别人的上游
+        // 记到这条会话头上。
+        let transcript = transcript_path(payload);
+
         // 事件名表覆盖 WorkBuddy 配置的全部事件，不返回「忽略」（`Ok(None)`）：
         // 与 Claude / Qoder 一样，每个事件对灯都是信号。
         Ok(Some(AdaptedEvent {
@@ -115,12 +122,12 @@ impl HookAdapter for WorkbuddyAdapter {
             error_code,
             outcome,
             notification_type,
-            base_url: workbuddy_base_url(ctx.cwd),
+            base_url: workbuddy_base_url(ctx.cwd, transcript.as_deref()),
             prompt,
             // 授权弹窗的 `tool_name` / `tool_input` 不转成理由原文：那是工具参数，
             // 既不是用户能读的一句话，也可能夹带路径与命令。理由只由平台明确给出时才有。
             waiting_reason: None,
-            transcript_path: transcript_path(payload),
+            transcript_path: transcript,
             sequence: number_field(payload, &["sequence", "seq"]),
             occurred_at_ms: number_field(payload, &["occurred_at_ms", "timestamp_ms"])
                 .and_then(|value| i64::try_from(value).ok()),
@@ -196,29 +203,61 @@ fn is_waiting_notification(notification_type: Option<&str>) -> bool {
 /// 读取当前会话的 API endpoint。
 ///
 /// 取值顺序：**配置文件优先，环境变量兜底，最后回落到身份常量**。
-/// 配置文件按 WorkBuddy 自己的优先级读：用户级 `~/.workbuddy-ai/settings.json` <
-/// 项目级 `<cwd>/.workbuddy-ai/settings.json`（后者覆盖前者）。
+/// 配置文件按 WorkBuddy 自己的优先级读：用户级 `<home>/<配置根>/settings.json` <
+/// 项目级 `<cwd>/<配置根>/settings.json`（后者覆盖前者）。
 ///
 /// 只按名字取 `env.CODEBUDDY_BASE_URL` 这一个 key —— settings 的 `env` 块同时可能放着
 /// 鉴权变量，整块读取或上报都是越界。
-fn workbuddy_base_url(cwd: Option<&Path>) -> Option<String> {
-    let from_settings = read_settings_base_url(&settings_paths(cwd), WORKBUDDY_BASE_URL_KEY);
+fn workbuddy_base_url(cwd: Option<&Path>, transcript: Option<&str>) -> Option<String> {
+    let from_settings = read_settings_base_url(&settings_paths(cwd, transcript), WORKBUDDY_BASE_URL_KEY);
     let resolved = from_settings
         .or_else(|| env::var(WORKBUDDY_BASE_URL_KEY).ok())
         .or_else(|| Some(WORKBUDDY_ENDPOINT.to_string()));
     resolved.as_deref().and_then(normalize_base_url)
 }
 
+/// 本机可能同时装着的两份 WorkBuddy，各用自己的配置根。
+///
+/// 桌面端把引擎的 `CODEBUDDY_CONFIG_DIR` 指到其中一个：主安装是 `.workbuddy`，
+/// 另一份（`.workbuddy-ai`）是早期接入时用的那个。两份的 settings 各写各的，
+/// 所以「读哪个」必须由**会话自己**说了算，不能取全局第一份。
+///
+/// 顺序是「低优先级在前」：认不出会话属于谁时两张表都读，`.workbuddy-ai` 排在后面 =
+/// 与本次改造前的行为一致（老用户配置照旧生效）。
+const CONFIG_ROOTS: [&str; 2] = [".workbuddy", ".workbuddy-ai"];
+
+/// 从 transcript 路径认出这条会话属于哪个安装的配置根。
+///
+/// 形态：`…/.workbuddy[-ai]/projects/<项目>/<会话>.jsonl`（Windows 下分隔符是 `\`）。
+/// 认不出返回 `None` —— 那意味着 payload 没带 transcript，或路径形态变了。
+fn config_root_from_transcript(transcript: &str) -> Option<&'static str> {
+    // 统一成 `/` 再比较：同一段路径在 Windows / POSIX 上分隔符不同，大小写也不保证。
+    let normalized = transcript.replace('\\', "/").to_ascii_lowercase();
+    CONFIG_ROOTS
+        .iter()
+        .find(|root| normalized.contains(&format!("/{root}/")))
+        .copied()
+}
+
 /// WorkBuddy 配置文件路径，按优先级**从低到高**排列（后者覆盖前者）。
 ///
 /// cwd 缺失时只读用户级；文件缺失 / JSON 非法都静默跳过（hook 必须快进快出）。
-fn settings_paths(cwd: Option<&Path>) -> Vec<PathBuf> {
+fn settings_paths(cwd: Option<&Path>, transcript: Option<&str>) -> Vec<PathBuf> {
+    let roots: Vec<&str> = match transcript.and_then(config_root_from_transcript) {
+        // 认得出归属：只读它自己那份，避免把另一份安装的上游记到这条会话头上。
+        Some(root) => vec![root],
+        None => CONFIG_ROOTS.to_vec(),
+    };
     let mut paths = Vec::new();
-    if let Some(home) = super::home_dir() {
-        paths.push(home.join(".workbuddy-ai").join("settings.json"));
+    for root in &roots {
+        if let Some(home) = super::home_dir() {
+            paths.push(home.join(root).join("settings.json"));
+        }
     }
     if let Some(cwd) = cwd {
-        paths.push(cwd.join(".workbuddy-ai").join("settings.json"));
+        for root in &roots {
+            paths.push(cwd.join(root).join("settings.json"));
+        }
     }
     paths
 }
@@ -469,10 +508,35 @@ mod tests {
 
     #[test]
     fn settings_paths_orders_user_then_project() {
-        let paths = settings_paths(Some(Path::new("C:/proj")));
+        // 认不出会话归属时两张配置表都读，项目级仍压在最后（覆盖用户级）。
+        let paths = settings_paths(Some(Path::new("C:/proj")), None);
         assert_eq!(paths.last().map(PathBuf::as_path), Some(Path::new("C:/proj/.workbuddy-ai/settings.json")));
         // cwd 缺失时只读用户级（若 home 探测不到则整表为空，同样合法）。
-        assert!(settings_paths(None).len() <= 1);
+        assert!(settings_paths(None, None).len() <= CONFIG_ROOTS.len());
+    }
+
+    #[test]
+    fn settings_paths_follow_the_session_install() {
+        // 会话写着它属于哪个安装，就只读那一份 settings —— 两份安装各配各的上游。
+        let main = settings_paths(Some(Path::new("C:/proj")), Some(r"C:\Users\me\.workbuddy\projects\p\s1.jsonl"));
+        assert_eq!(main.last().map(PathBuf::as_path), Some(Path::new("C:/proj/.workbuddy/settings.json")));
+        assert!(main.iter().all(|path| !path.to_string_lossy().contains(".workbuddy-ai")));
+
+        let old = settings_paths(Some(Path::new("C:/proj")), Some("C:/Users/me/.workbuddy-ai/projects/p/s1.jsonl"));
+        assert_eq!(old.last().map(PathBuf::as_path), Some(Path::new("C:/proj/.workbuddy-ai/settings.json")));
+        assert!(old.iter().all(|path| path.to_string_lossy().contains(".workbuddy-ai")));
+    }
+
+    #[test]
+    fn config_root_falls_back_when_transcript_is_unrecognized() {
+        // payload 没带 transcript，或路径形态变了：两个根都试，不硬猜一个。
+        assert_eq!(config_root_from_transcript(""), None);
+        assert_eq!(config_root_from_transcript("/tmp/some-other/session.jsonl"), None);
+        assert_eq!(config_root_from_transcript(r"C:\Users\me\.workbuddy\projects\p\s.jsonl"), Some(".workbuddy"));
+        assert_eq!(
+            config_root_from_transcript("C:/Users/me/.workbuddy-ai/projects/p/s.jsonl"),
+            Some(".workbuddy-ai")
+        );
     }
 
     #[test]

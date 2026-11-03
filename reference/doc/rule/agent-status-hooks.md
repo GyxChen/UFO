@@ -1,6 +1,6 @@
 # UFO Agent 状态 Hook 接入指南
 
-> **本篇是「已接入平台」的实录**：Claude Code / Qoder / WorkBuddy 的 hook 配置及 payload 字段、Codex 的 rollout 读法、指示灯语义与子代理红线，以及 UFO 内部怎么解析它们。
+> **本篇是「已接入平台」的实录**：Claude Code / Qoder / WorkBuddy 的 hook 配置及 payload 字段、Codex 的 rollout 读法与 DeepSeek Harness 的会话投影读法、指示灯语义与子代理红线，以及 UFO 内部怎么解析它们。
 > **要接入一个新平台，从 `../guide/agent-status-platform-onboarding-guide.md` 开始** —— 那里有跨平台通用的 payload 契约、最小事件集、兼容层的文件边界，以及 UFO 侧的完整改动清单。本篇的字段表只描述已接入的这几家，别名表各平台自己写，不要照抄成通用约定。
 > **与 AGENTS.md 的关系**：`AGENTS.md` 已收敛成不超过 100 行的稳定规则 + 指向本目录的链接，平台与灯态的细则**只在本文**。文档树是 `reference/doc/guide/`（指南）与 `reference/doc/rule/`（规范，本篇所在）；观测侧的账见 `../guide/agent-status-log-guide.md`，把灯推到手机见 `../guide/agent-status-push-guide.md`。**冲突一律以代码为准**（行号与数字会漂，符号名不会）。
 
@@ -8,6 +8,7 @@ UFO 从两条链路获取 agent 的生命周期事件：
 
 - **Claude Code / Qoder / WorkBuddy**：本地 hook（本文档同名三节）。hook 进程必须快速返回，只写入一个小事件文件，不能等待 GUI。
 - **Codex**：**读 rollout**，不用 hook（见文末「Codex」节）。
+- **DeepSeek Harness**：**读会话投影缓存**，它没有 hook 这个扩展点（见文末「DeepSeek Harness」节）。
 
 ## 安装前提：`ufo` 这个命令名从哪来
 
@@ -428,7 +429,7 @@ WorkBuddy 的引擎是 CodeBuddy，**hook 覆盖完备**（生命周期四类 + 
 ufo --status-hook --provider workbuddy
 ```
 
-配置写在 `~/.workbuddy-ai/settings.json` 的 `hooks` 块（引擎读 `CODEBUDDY_CONFIG_DIR`，桌面端把它指到 `.workbuddy-ai`；项目级 `<项目>/.workbuddy-ai/settings.json` 同样有效，后者覆盖前者）。格式与 Claude Code 同形，**合并而非覆盖**用户已有 hooks：
+配置写在 `<配置根>/settings.json` 的 `hooks` 块（引擎读 `CODEBUDDY_CONFIG_DIR`，桌面端把它指到自己的配置根；项目级 `<项目>/<配置根>/settings.json` 同样有效，后者覆盖前者）。**本机装了两份就是两个配置根**：主安装 `.workbuddy`、早期接入的那份 `.workbuddy-ai`，两边的 settings 各读各的 —— hook 必须**分别写进两份**，只配一份就只有那一直亮（`compat/workbuddy.rs` 的 `CONFIG_ROOTS`）。格式与 Claude Code 同形，**合并而非覆盖**用户已有 hooks：
 
 ```json
 {
@@ -486,8 +487,71 @@ ufo --status-hook --provider workbuddy
 ### 三处差异
 
 1. **工具失败不是会话失败**。`PostToolUseFailure` 的 `error` 是工具没跑成的正文（路径不存在、非零退出码…），agent 拿到会自己重试 —— 通用规则「有 `error` 即判失败」会让用户每敲错一次路径就看见一次红灯。UFO 的 WorkBuddy 适配器对**这一个事件**不读错误字段，真正的本轮出错仍由 `StopFailure` 转红。
-2. **endpoint 从 `CODEBUDDY_BASE_URL` 取**。它在 settings 的 `env` 块里（与进程环境变量同名），只按名字取这一个 key。没配时（官方云端的常态）回落到身份常量 `compat::workbuddy::WORKBUDDY_ENDPOINT`（`https://www.workbuddy.ai`）：不可请求、不代表任何用户配置，只为让「信息卡拓展」的 endpoint 档案有键可用。⚠️ 代价是 tooltip 的 Endpoint 行显示的就是这个常量本身。
-3. **没有 token 数值**。会话日志在 `~/.workbuddy-ai/projects/<项目>/<session>.jsonl`，结构与 Claude 的 transcript **不同**（顶层 `type` 是 `message` / `reasoning` / `function_call` / `function_call_result` / `session-meta`），`providerData` 里只有 `model` / `traceId`，**没有任何 usage 数值**。因此 `Provider::uses_claude_transcript()` 对它是 false，不登记 `TokenTracker`，tooltip 的 token 行不显示 —— 已知降级，不是 bug。哪天引擎开始写 usage，补一个专属解析器即可，别硬塞进 Claude 那套。
+2. **endpoint 从 `CODEBUDDY_BASE_URL` 取**。它在 settings 的 `env` 块里（与进程环境变量同名），只按名字取这一个 key。**读哪个配置根由会话自己说**：payload 的 `transcript_path` 里带着 `…/.workbuddy[-ai]/projects/…`，从中认出这条会话属于哪个安装；认不出才两个根都读（`.workbuddy-ai` 排在后面，保持旧行为）。⚠️ 不能「取全局第一份」——两份安装各有一份 settings，读错那份就是把别人的上游记到这条会话头上。没配时（官方云端的常态）回落到身份常量 `compat::workbuddy::WORKBUDDY_ENDPOINT`（`https://www.workbuddy.ai`）：不可请求、不代表任何用户配置，只为让「信息卡拓展」的 endpoint 档案有键可用。⚠️ 代价是 tooltip 的 Endpoint 行显示的就是这个常量本身。
+3. **没有 token 数值**。会话日志在 `~/.workbuddy-ai/projects/<项目>/<session>.jsonl`（另一份安装在 `~/.workbuddy/projects/…`，结构相同），结构与 Claude 的 transcript **不同**（顶层 `type` 是 `message` / `reasoning` / `function_call` / `function_call_result` / `session-meta`），`providerData` 里只有 `model` / `traceId`，**没有任何 usage 数值**。因此 `Provider::uses_claude_transcript()` 对它是 false，不登记 `TokenTracker`，tooltip 的 token 行不显示 —— 已知降级，不是 bug。哪天引擎开始写 usage，补一个专属解析器即可，别硬塞进 Claude 那套。
+
+## DeepSeek Harness（桌面 / Web 端，**没有 hook**）
+
+这是**唯一一家不走 hook 的平台**，也是路径 B（日志采集）的第二个实例。原因不是没配：DSH 的扩展面是 cordis 插件（`@deepseek-ai/dsh-base` 那套 bundle），源码里既没有 `hook_event_name` 这种 payload 形态，也没有「配置一条命令、事件触发时执行」的入口。因此：
+
+```text
+ufo --status-hook --provider deepseek   # → exit 1，stderr: no hook adapter for Deepseek
+```
+
+`compat::adapter_for(Provider::Deepseek)` **刻意返回 None**，并由 `compat::tests::deepseek_harness_has_no_hook_adapter_by_design` 锁住 —— 谁给它补一个「什么都吃」的适配器，就等于在投影采集器之外开第二条事件源，灯态会被两边互顶。
+
+### 数据源：会话**投影缓存**
+
+```text
+$DSH_HOME/storages/session_projcache/sessions/session-<uuid>.json      # ~/.dsh 为默认
+```
+
+`@deepseek-ai/dsh-session-projection-cache` 把会话事件流投影成**整份快照**（几 KB，每推进一步重写一次）。采集器（`status/deepseek_harness.rs`）每轮按 mtime 重读它，只在三态变化时产事件。
+
+⚠️ **不解析** `sessions/--<cwd>--/session-<uuid>/session.v4.jsonl.zstd`：那是**多帧 zstd**、正文动辄数百 KB，为几个数字引入解码依赖不划算。投影里该有的都有。
+
+| 投影里的位置 | 取来做什么 |
+|---|---|
+| `record.identity.cwd` / `createdAt` | 会话身份 |
+| `rows.tokenUsage.val.totals`（`uncachedInputTokens` / `cacheWriteTokens` / `cacheReadTokens` / `outputTokens`） | 用量，**DSH 有真值**，直接映射进 `TokenTotals` 四个字段 |
+| `rows.sessionStats.val.openStep` | 非 null = 这一步在跑 → 🟢 |
+| `rows.turnBoundary.val.lastStepBoundary.kind` | `start` / `end`，`openStep` 的兜底判据（同一份快照分步写出的中间态） |
+| `rows.turnOutline.val.turns[].prompt` | 最近一次提问（取末尾带 prompt 的那一轮） |
+| `rows.userQuestions.val.questions.active` | 非空 = 正在等你回答 → 🟡 |
+| `rows.modelSelection.val.lastUsed` | `provider` + `model` → **endpoint 的唯一来源** |
+
+每行的形状都是 `{ "ver": N, "seq": N, "val": … }`。三态判定顺序是 **Waiting > Running > Idle**：提问栏挂着的这段时间引擎在阻塞等，投成绿会让用户以为它还在干活。
+
+### Endpoint（服务端 API）：三级求值
+
+DSH 的模型路由是两层：`cordis.patch.yml` 选 `provider` + `model`，真正的 base URL 在 pi-ai 的 provider 目录里（`@earendil-works/pi-ai`，每条模型带 `baseUrl`）。那份目录打在 `app.asar` 里 —— UFO 既解不开，也不该去翻别人的安装目录。于是：
+
+| 顺序 | 来源 | 说明 |
+|---|---|---|
+| 1 | `<DSH_HOME>/profiles/<profile>/cordis.patch.yml` 的 `llm-pi-ai.config.providers.<id>.baseURL` | **自建网关的真实地址只可能在这里**。⚠️ 只按名字读 `baseURL` 一个键，同块的 `apiKeyEnv` / `apiKey` 一律不读取；值是 `!!js` 表达式或带 `{}` 模板时放弃（UFO 不执行表达式，也就猜不出结果） |
+| 2 | `compat/deepseek_harness.rs` 的 `PROVIDER_BASE_URLS` | pi-ai 目录快照（DSH 0.2.1 实测），覆盖 DSH 默认会出现的那些 provider id：`deepseek` → `https://api.deepseek.com`、`opencode-go` → `https://opencode.ai/zen/go`、`openai` / `anthropic` / `openrouter` / `zai` … 认不出的 id 落到第 3 级 |
+| 3 | 身份常量 `DEEPSEEK_HARNESS_ENDPOINT`（`https://www.deepseek.com`） | 与 Qoder / WorkBuddy 同一套处理：不可请求、不代表任何用户配置，只为让「信息卡拓展」的 endpoint 档案有键可用。⚠️ 代价是 tooltip 的 Endpoint 行显示的就是这个常量本身 |
+
+📌 同一个 provider 下不同模型偶尔带不同 `baseUrl`（目录里就存在带 `/v1` 与不带的两种写法），表里取的是该 provider 的标准入口。要精确到模型，只能等 DSH 把 URL 写进会话记录。
+
+### 已知缺口（都是合法降级，不是 bug）
+
+1. **没有「等授权」这一档**。DSH 的工具授权弹窗走 `dsh-user-approval`，**不进投影**，所以「等审批」的黄灯在这家不存在：会一直是绿，直到「无响应超时」（默认 60s）收灯 —— 与 Codex 同一个退化档位。`ask_user_question` 那一类**能**看见（`userQuestions.questions.active`）。
+2. **提问不做标签裁剪**。DSH 的 `turns[].prompt` 就是用户敲进去的正文，没有 Claude 那种注入块，因此**没有** `UFO_TAG_RULES_*` 键，也不进标签引擎。哪天引擎开始往 prompt 里挂注入块，再给它单开一份规则表。
+3. **没有子代理灯**。投影里 `subagent` / `subagentCatalog` 两个行都在，但只记「有没有子代理」，没有主线程与子代理的灯态分流语义，所以不产出 `SubagentStarted` / `SubagentStopped`。宁可不给，也别乱映射。
+
+### 采集侧的取舍
+
+| 情形 | 行为 | 为什么 |
+|---|---|---|
+| UFO 启动时该会话空闲 | 只登记、**不出灯** | 否则一启动就把今天所有旧会话复读成一串灯色动画 |
+| UFO 启动时该会话在跑 / 在等你回答 | **当场出那一条** | 那两件事此刻真实存在，灯得立刻对上 |
+| 文件在长但灯态没变 | 每 30s 一条保活 | 否则「无响应超时」会在长任务中途把灯收掉 |
+| 文件 mtime 15 分钟没动 | 判会话结束 | DSH 关了 / 会话被晾着 |
+| 文件连续两轮读不到 | 判会话结束 | 缓存被清 / 会话被删 |
+| 投影结构认不出 | 不动灯，等下一份 | DSH 改了格式时，宁可瞎着也别乱亮 |
+
+**不需要手动配置任何东西**，也不用改 `~/.dsh` 下的文件：UFO 只读。
 
 ## 状态目录与排查
 

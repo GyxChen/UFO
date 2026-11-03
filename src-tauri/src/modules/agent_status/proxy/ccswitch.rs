@@ -226,13 +226,16 @@ fn live_route(root: &Path, app_type: &str) -> Option<LiveRoute> {
 ///
 /// 返回 None = 这个 agent 不由 cc-switch 接管：
 /// - Qoder 走自己的云网关，库里既没有它的行、也就没有「本地代理 → 上游」可反查；
-/// - WorkBuddy 的 endpoint 由 `CODEBUDDY_BASE_URL` 决定，cc-switch 的 `app_type` 里没有它。
+/// - WorkBuddy 的 endpoint 由 `CODEBUDDY_BASE_URL` 决定，cc-switch 的 `app_type` 里没有它；
+/// - DeepSeek Harness 的 endpoint 跟着会话选的 provider 走（pi-ai 目录 + profile 覆盖值），
+///   cc-switch 同样不接管它 —— 它要的是「模型路由的真实地址」，不是另一个代理的转发目标。
 fn app_key(app: AgentApp) -> Option<&'static str> {
     match app {
         AgentApp::Claude => Some("claude"),
         AgentApp::Codex => Some("codex"),
         AgentApp::Qoder => None,
         AgentApp::Workbuddy => None,
+        AgentApp::Deepseek => None,
     }
 }
 
@@ -247,7 +250,7 @@ fn upstream_from_settings(app: AgentApp, raw: &str) -> Option<String> {
         AgentApp::Codex => codex_base_url_from_settings(raw),
         // 走到这里说明该 app 不由 cc-switch 接管（调用方已按 [`app_key`] 挡掉），
         // 保留这一分支只为让枚举穷尽，语义上没有可读的字段。
-        AgentApp::Qoder | AgentApp::Workbuddy => None,
+        AgentApp::Qoder | AgentApp::Workbuddy | AgentApp::Deepseek => None,
     }
 }
 
