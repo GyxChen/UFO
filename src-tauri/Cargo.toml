@@ -1,6 +1,6 @@
 [package]
 name = "tauri-app"
-version = "1.0.2"
+version = "1.1.0"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
@@ -49,8 +49,12 @@ futures = "0.3"
 tokio = { version = "1.53.2", features = ["time"] }
 
 # 悬浮窗贴边：轮询物理鼠标左键状态（GetAsyncKeyState），绕开 Windows 原生拖拽吞 pointerup 的问题。
+# 置顶看门狗（`src/topmost.rs`）：读 WS_EX_TOPMOST / 上溯 z 序 / SetWindowPos(HWND_TOPMOST)。
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+windows = { version = "0.61", features = [
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [profile.dev]
 incremental = true # Compile your binary in smaller steps.

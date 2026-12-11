@@ -35,6 +35,10 @@ export async function startCurrentWindowDrag() {
  * 除这条以外没有任何窗口操作会重排 z 序（`show()` 只是 ShowWindow，尺寸与位置更新全带 `SWP_NOZORDER`），
  * 所以别的置顶窗一旦冒出来就永远压在这扇窗上面 —— 每次「弹出」都得自己补一次。
  * 返回的 promise 永不 reject：补置顶失败不该拖垮调用方后面的窗口操作。
+ *
+ * 兜底在 Rust 侧：`src-tauri/src/topmost.rs` 的看门狗每秒只读检查一次，样式位丢了、或被别家的置顶窗
+ * 压住了，就自己抬回带的最顶。也就是说这里哪怕漏补、甚至「关」那一下成功了「开」那一下没落下去，
+ * 最迟一秒也会被补上。
  */
 export function repinTopmost(win: TauriWindow): Promise<void> {
   return win

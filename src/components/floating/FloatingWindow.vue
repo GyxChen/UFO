@@ -271,9 +271,16 @@ function onPointerUp(event: PointerEvent) {
 
 /** 触摸 / 系统取消：只清理状态，不当成点击（否则会莫名弹主窗口）。 */
 function onPointerCancel() {
+  const wasDragging = dragging.value
   pointerStart.value = null
   dragging.value = false
   stopDragReleasePolling()
+  // 取消也可能发生在原生拖拽循环之后（系统收走指针 / WebView2 起了一次原生拖拽会话）：
+  // 那时窗口已经被拖走、循环收尾也照样清掉了 WS_EX_TOPMOST，必须照松手处理，
+  // 否则窗口停在半路不贴边、置顶也补不回来（Rust 侧看门狗只兜置顶，不兜贴边）。
+  if (wasDragging) {
+    scheduleSnap()
+  }
 }
 
 /**
@@ -287,12 +294,17 @@ function onPointerCancel() {
  * 修复「拖到位后停手未松键就提前贴边」的原问题。
  */
 const DRAG_POLL_INTERVAL_MS = 80
+// 连续失败几次就放弃轮询：偶发的 IPC 抖动先重试，连续失败说明这条命令此刻根本用不了。
+const DRAG_POLL_MAX_FAILURES = 3
 let dragPollTimer: ReturnType<typeof setInterval> | undefined
 // 是否有一次按键状态查询在途：模态循环滞留响应时防止 IPC 请求排队堆积。
 let dragPollInFlight = false
+// 本次拖拽里已经连续失败了几次。
+let dragPollFailures = 0
 
 function startDragReleasePolling() {
   stopDragReleasePolling()
+  dragPollFailures = 0
   dragPollTimer = setInterval(() => {
     // dragging 已被 pointerup 路径清掉（其他平台 / 未来 tao 版本会送达）则停止轮询。
     if (!dragging.value) {
@@ -307,13 +319,15 @@ function startDragReleasePolling() {
     void invoke('is_left_mouse_pressed')
       .then(pressed => {
         dragPollInFlight = false
+        dragPollFailures = 0
         // 响应可能滞后送达：处理前先确认仍处于「未收到 pointerup 的拖拽」状态。
         if (!dragging.value) {
           stopDragReleasePolling()
           return
         }
         if (pressed === null || pressed === undefined) {
-          // 该平台无此命令：退回 pointerup / onMoved 路径，停用轮询。
+          // 该平台无此命令：那里 pointerup 可靠，dragging 留给它清。
+          // ⚠️ 不能在这里清 dragging：清了 onMoved 就会在按住时提前贴边。
           stopDragReleasePolling()
           return
         }
@@ -328,10 +342,19 @@ function startDragReleasePolling() {
       })
       .catch(error => {
         dragPollInFlight = false
-        // 命令不可用时退回原行为：由 pointerup / onMoved 防抖负责贴边，
+        dragPollFailures += 1
+        if (dragPollFailures < DRAG_POLL_MAX_FAILURES) {
+          return
+        }
+        // 连续失败 = 放弃轮询，退回原行为：由 pointerup / onMoved 防抖负责贴边，
         // 宁可偶发提前贴边，也不能永远不贴边。
         console.warn('failed to poll mouse button state', error)
         stopDragReleasePolling()
+        // ⚠️ 必须把 dragging 清掉：onMoved 与 scheduleSnap 的防抖回调都拿它早退，
+        // 留着 true 上面那句「退回原行为」就是空话 —— 贴边与补置顶都不会再跑。
+        pointerStart.value = null
+        dragging.value = false
+        scheduleSnap()
       })
   }, DRAG_POLL_INTERVAL_MS)
 }

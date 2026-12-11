@@ -60,7 +60,7 @@ rg -n "agent-status|agentStatus" src/App.vue src/components/floating src/lib/flo
 # 外壳与前端通用层里的组件字段名泄漏
 rg -n "completed_retention_ms|running_timeout_ms|token_unit|proxy_resolver" src-tauri/src/floating src/lib/floating-modules.ts src/stores/floatingModules.ts
 # Rust 外壳里的组件字样
-rg -n "agent-status|agentStatus|token_unit|proxy_resolver|completed_retention_ms" src-tauri/src/floating src-tauri/src/mouse.rs src-tauri/src/devtools.rs
+rg -n "agent-status|agentStatus|token_unit|proxy_resolver|completed_retention_ms" src-tauri/src/floating src-tauri/src/mouse.rs src-tauri/src/devtools.rs src-tauri/src/topmost.rs
 ```
 
 唯一被允许「点名组件」的地方是**组合根**：
@@ -130,6 +130,7 @@ src-tauri/src/
 ├─ lib.rs                         # ★ 组合根：唯一点名组件的地方（窗口 / 托盘 / 命令注册 / 状态装配 / 钩子登记）
 ├─ main.rs                        # 入口：`--status-hook` 快进快出，其余全交给 Tauri
 ├─ devtools.rs / mouse.rs         # 外壳：调试开关 / 鼠标按键状态
+├─ topmost.rs                    # 外壳：置顶看门狗（每秒只读检查一次，不在 topmost 带里才抬；仅 Windows）
 ├─ panel_window.rs                # 独立面板窗的宿主侧：按需建窗 + 两段载荷 + 销毁回报（不认识任何具体窗口）
 ├─ floating/                      # 悬浮窗外壳（对应前端 `src/lib/floating-*` + `stores/floatingModules.ts`）
 │  ├─ mod.rs
@@ -161,6 +162,7 @@ src-tauri/src/
 | 一级 / 二级导航（版面规范见 `../rule/visual-style.md`） | `src/components/MainWindow.vue` |
 | 提示窗分派 / 定位 / 显隐 / 尺寸 / 点击穿透 | `src/components/TooltipWindow.vue`、`src/lib/tooltip.ts` |
 | 通用信息卡行与分组 | `src/components/floating/tooltip/{TooltipRow,TooltipSection}.vue` |
+| 置顶（建窗标志之外的补与兜底） | 前端 `src/lib/window.ts` 的 `repinTopmost`（立刻补）+ Rust `src-tauri/src/topmost.rs`（每秒兜底） |
 
 ---
 
@@ -547,7 +549,7 @@ head + Endpoint + token + 4 个拓展字段 + 刷新标注 + 提问 1 行 ≈ 23
 
 - 拖拽 / 点击 / 贴边重算时必须 `dismissTooltip()`：`startDragging()` 之后指针交给系统，`pointerleave` 可能不再触发。
 - 悬停目标消失（数据被清）时，`hasContent(target)` 返回 false → 不弹 / 自动收起。
-- `present()` 里 `show()` **之前**必须补一次置顶（`repinTopmost`）：`alwaysOnTop` 只在建窗时下发过一次，而这扇窗不可激活、`show()` 与改尺寸改位置都抬不动 z 序，于是任何后来冒出来的置顶窗都会永久压在卡上面。为什么必须先关再开、为什么不许拿 `isAlwaysOnTop()` 当门控，唯一落点在 `src/lib/window.ts` 的 `repinTopmost()` 注释；`hide()` 那一路不补。
+- `present()` 里 `show()` **之前**必须补一次置顶（`repinTopmost`）：`alwaysOnTop` 只在建窗时下发过一次，而这扇窗不可激活、`show()` 与改尺寸改位置都抬不动 z 序，于是任何后来冒出来的置顶窗都会永久压在卡上面。为什么必须先关再开、为什么不许拿 `isAlwaysOnTop()` 当门控，唯一落点在 `src/lib/window.ts` 的 `repinTopmost()` 注释；`hide()` 那一路不补。兜底在 Rust 侧：`src-tauri/src/topmost.rs` 的看门狗每秒只读检查一次，样式位丢了就自己抬回来（提示窗只在**可见**时看守，且永远压在悬浮窗上面）。
 
 ---
 
@@ -777,6 +779,7 @@ pub fn config_hook() -> ModuleConfigHook { Box::new(|app, config| { … }) }
 
 - 需要跨线程共享的状态：`Arc` + `Mutex`，通过 `app.manage(...)` 注册；线程里用 clone 的句柄。
 - 长任务（网络 / 解析 / 数据库）放专用线程**串行**执行（如 status monitor、flow worker），别在命令里干重活。
+- 置顶看门狗（`src-tauri/src/topmost.rs`，仅 Windows）是外壳自己的守护线程：每秒醒一次、**只读** `WS_EX_TOPMOST` 与 z 序，不在带里**或不是带的最顶**（被别家的可见窗压着）才 `SetWindowPos(HWND_TOPMOST)`；左键按着整跳不抬。实测每跳不到 2µs、抬一次约 20µs —— 别把它改成每跳无条件抬（那会每跳触发 `WM_WINDOWPOSCHANGED` 与 DWM 重排）。它不新增命令，因此不涉及 12.5 的三处注册。
 - `async` 命令里做阻塞操作必须 `spawn_blocking`：非 async 命令跑在主线程，一次最坏 15s 会冻结整个窗口事件循环。
 - 带引用入参的 `async` 命令按 tauri 宏要求必须返回 `Result`。
 
@@ -827,6 +830,8 @@ pub fn config_hook() -> ModuleConfigHook { Box::new(|app, config| { … }) }
 - 协议在 `src/lib/panel-window.ts`：主窗 `openPanelWindow(spec, data)` → 宿主 `open_panel_window`。窗口不预先存在，所以**数据走两段** —— 建窗时把载荷暂存、窗口挂载后调 `take_panel_payload` 自取一次；窗口已经活着时直接 emit `ufo-panel-window-open`。`usePanelWindowOpen()` 把两条一起接上（⚠️ 顺序硬要求：**先 listen 再取自取**，写反就丢掉两步之间那一次 open）。⚠️ **同一 label 复用**：二次 open 只唤到前台并换数据，所以每次 open 必须整份换掉窗口自己的状态，不许留着上一次的真相往下跑。
 - **「我关了」由宿主回报**：销毁中的 webview 来不及自己发消息，Alt+F4 更没有出口，所以发起方 label 记在宿主侧（取的是**调用方窗口**的身份，不信请求里写的字段），`WindowEvent::Destroyed` 时补发 `ufo-panel-window-closed` —— 主窗据此解锁内嵌编辑框，不靠前端自觉。
 - 点击穿透在 Rust 侧 `setup` 里设（`window.set_ignore_cursor_events(true)`）。⚠️ **Rust 调用不经过 capability 校验**，所以穿透与建窗都不需要额外权限；但同一件事若改用前端 `invoke` 就要授权，别绕。
+- **置顶有三层，缺一不可**：建窗时的 `alwaysOnTop`（`tauri.conf.json`）→ 前端在拖拽松手贴边与提示窗 `present()` 里的 `repinTopmost`（立刻补）→ Rust 看门狗 `src-tauri/src/topmost.rs`（每秒兜底）。因为 topmost 只是「带」不是「永远在最上面」：**样式位会被原生拖拽循环收尾清掉**（实测拖过的窗 `Top=False`），**带内次序会被后冒出来的置顶窗抢走**，而悬浮窗驻留时既不 `show()` 也不动、没人再举手。少任何一层的表现都是「用久了被别的应用盖住，浏览器全屏时最明显」—— 非置顶的全屏窗盖不住真在带里的窗口，会被盖住就说明它已经不在带里了。
+- 悬浮窗要的是带里的**最顶**：别家置顶窗后抬起来压住它，看门狗一秒内抬回去（判定放过三类窗：隐藏窗 / 自己的附属窗 / 同进程且自己也在带里的提示窗）。⚠️ 代价写在 `topmost.rs` 的文档注释里：遇到那种自己也在持续重抬的置顶应用，两边会按 1s 的节奏抢次序；要退让就把 `floating_covered` 那一路去掉。
 - ⚠️ **新增窗口必须把 label 加进 `src-tauri/capabilities/default.json` 的 `windows` 数组**（面板窗还要在 `main-module-settings.json` 里拿它需要的写命令），否则该窗口**完全没有 IPC 权限**（连 `listen` 事件都不行，表现为「窗口开了但什么都收不到」）。这条「label / 契约几何 / capability / `PANEL_WINDOW_VIEWS` 登记 / Rust 配额与夹取边界」同源由 `src/windows/panel-windows.spec.ts` 锁住 —— 它同时反向断言**面板窗不许出现在 `tauri.conf.json` 里**（写回去就等于把那份常驻内存重新请回来），并要求标题栏由 `PanelWindow.vue` 自绘（系统给一套就成两套）。
 - 跨窗口控制别的窗口（悬浮窗指挥 `tooltip`）是允许的：ACL 校验的是**调用方**的权限，目标 label 只是参数。
 
@@ -876,6 +881,8 @@ pub fn config_hook() -> ModuleConfigHook { Box::new(|app, config| { … }) }
 | `src/lib/tooltip.spec.ts` | 信息卡按 `moduleId` 分派、`resolveTooltipSize` / `clampTooltipSize` / `placeTooltip` |
 | `src/components/floating/floating-modules-panel.spec.ts`、`floating-shape-preview.spec.ts` | 「悬浮窗设置」页与三形态预览（预览必须与真窗口同口径） |
 | `src/components/floating/floating-module-scaling.spec.ts` | 所有模块样式的 `--floating-cell-scale`（见 5.5） |
+| `src/components/floating/floating-drag-guard.spec.ts` | 拖拽手势护栏 + 补置顶的时机（先关再开、排在贴边之后）+ 收尾三条岔路（`pointercancel` / 轮询失败）不漏贴边与置顶 |
+| `src/lib/topmost-watchdog.spec.ts` | 置顶看门狗的硬约定：组合根起线程 / 只在位丢了或次序反了才抬 / 直接 `SetWindowPos` 不走 tao / 左键按着不抬 / 提示窗次序 |
 
 组件自己的集成验证放 `src/modules/<id>/*.spec.ts`（含样式护栏 `<id>-css.spec.ts`）。
 
@@ -995,6 +1002,8 @@ npm run check                      # cargo check（快速编译闸门）
 | 顺手升 `SCHEMA_VERSION` | 旧 hook 事件 / 旧配置被静默丢弃 |
 | 迁移时覆盖已有的新配置块 | 用户当前设置被旧文件顶掉 |
 | 单测依赖真实 Tauri / 网络 / 凭据管理器 | CI 与本地互相打脸；改成 mock |
+| 置顶只靠建窗那一次，或只靠前端 `repinTopmost` | 样式位一丢就永久停在普通带：「用久了被别的应用盖住，浏览器全屏时最明显」。三层缺一不可（见 13.1） |
+| 看门狗只判「样式位在不在」，不判「是不是带里最顶」 | 别家置顶窗后抬起来就压住悬浮窗，一压一整天。要连 `floating_covered` 那一路一起判（见 13.1） |
 
 ---
 

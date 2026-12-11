@@ -11,6 +11,7 @@ UFO 是一块**可拼装的悬浮窗**：显示 Claude / Codex / Qoder / WorkBud
 - 悬浮窗是容器，组件（模块）同级共享同一块窗：注册表在 `src/modules/index.ts`，**外壳不认识任何模块**。
 - 组件包（插件）是第三层：宿主侧基建在 `src/lib/plugin-*.ts`、`src/stores/plugins.ts`、`src/components/plugins/**` 与 Rust `src-tauri/src/plugin/`。这些文件里**同样不许出现某个包的 id 或专有字段**，一切从安装记录与清单来；作者侧模板与产物在 `reference/plugin-template/`，契约与能力边界见 `reference/doc/guide/plugin-guide.md`；宿主能力面变了（新命名空间 / 新方法 / 新权限名 / 入口多读一个字段）就跑 `/create-plugin-template` 刷新模板那份 `CAPABILITIES.md` 与清单版本号，`plugin-template-doc.spec.ts` 就是「该刷新了」的旗标。
 - 悬浮窗三形态：方形（默认未贴边）/ 横条（上下贴边、宽度放大）/ 竖条（左右贴边、高度放大）。窗口尺寸随贴边状态变化，布局不得写死固定像素。
+- **置顶有三层，缺一不可**：conf 的建窗标志 → 前端 `lib/window.ts` 的 `repinTopmost`（拖拽松手 / 提示窗弹出时立刻补）→ Rust `src-tauri/src/topmost.rs` 看门狗（每秒只读检查、不在带里**或不在带的最顶**才抬）。topmost 只是「带」不是「永远在最上面」，样式位会被原生拖拽循环收尾清掉，带内次序会被别家置顶窗抢走；细则见悬浮窗 guide §13.1。
 - Rust 与前端同构：`src-tauri/src/floating/` = 外壳，`src-tauri/src/modules/<id>/` = 组件，组合根 `lib.rs` 点名登记钩子。
 
 ### 文档地图（细则的唯一落点，动相应模块前先读）

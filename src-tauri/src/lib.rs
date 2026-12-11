@@ -21,6 +21,9 @@ mod mouse;
 mod panel_window;
 /// 插件（组件包）：清单契约、能力注册表、装载协议与安装记录。
 mod plugin;
+/// 置顶看门狗：悬浮窗 / 提示窗驻留期间每秒只读检查一次，不在 topmost 带里才抬（仅 Windows）。
+#[cfg(windows)]
+mod topmost;
 
 // 组合根：只有这里点名具体组件（登记它的配置钩子、运行时状态与命令），
 // 外壳与其它组件都不认识它。
@@ -73,11 +76,13 @@ use panel_window::{open_panel_window, take_panel_payload, PanelWindowState};
 
 /// 常驻三窗：关掉只是隐藏（进程与窗口都要留着，随时再叫出来）。
 /// **不在这份名单里的窗口 = 按需建的面板窗**，关窗即销毁，于是它的 renderer 进程跟着释放。
-const PERSISTENT_WINDOWS: [&str; 3] = [MAIN_WINDOW, "floating", TOOLTIP_WINDOW];
+const PERSISTENT_WINDOWS: [&str; 3] = [MAIN_WINDOW, FLOATING_WINDOW, TOOLTIP_WINDOW];
 
 const MAIN_WINDOW: &str = "main";
+/// 悬浮窗 label：置顶看门狗（`topmost`）要按 label 取句柄，故从组合根导出，别处不再写裸串。
+pub(crate) const FLOATING_WINDOW: &str = "floating";
 /// 信息提示窗 label：点击穿透与 devtools 例外都要点名它，故留在非调试构建里。
-const TOOLTIP_WINDOW: &str = "tooltip";
+pub(crate) const TOOLTIP_WINDOW: &str = "tooltip";
 const TRAY_ICON: &str = "main";
 const SHOW_MENU_ITEM: &str = "show";
 const HIDE_MENU_ITEM: &str = "hide";
@@ -282,6 +287,11 @@ pub fn run() {
                     eprintln!("failed to make tooltip window click-through: {error}");
                 }
             }
+
+            // 置顶看门狗：悬浮窗驻留期间没人再补置顶（前端只在拖拽松手贴边与提示窗弹出时补），
+            // 这里每秒只读检查一次、不在 topmost 带里才抬。理由与三条硬约定见 `topmost` 的文档注释。
+            #[cfg(windows)]
+            topmost::spawn(app.handle().clone());
 
             Ok(())
         })

@@ -72,3 +72,37 @@ describe('拖完补置顶的护栏', () => {
     expect(capability).toContain('core:window:allow-set-always-on-top')
   })
 })
+
+/**
+ * 拖拽收尾的三条岔路都不许把「贴边 + 补置顶」漏掉。
+ *
+ * 漏掉的后果是同一条：原生拖拽循环收尾会清掉 `WS_EX_TOPMOST`，而 `dragging` 一直是 true 时
+ * `onMoved` 与 `scheduleSnap` 的防抖回调都会早退 —— 窗口停在半路不贴边，置顶也补不回来
+ * （Rust 侧的看门狗只兜置顶，不兜贴边）。
+ */
+describe('拖拽收尾不漏贴边与置顶的护栏', () => {
+  it('pointercancel 在原生拖拽起来过之后也要走一次贴边 + 补置顶', () => {
+    const body = shell.match(/function onPointerCancel\(\) \{[\s\S]*?\n\}/)?.[0] ?? ''
+
+    expect(body, 'onPointerCancel 找不到了').not.toBe('')
+    expect(body, '取消时没记下「拖拽是否已经起来」').toMatch(/const wasDragging = dragging\.value/)
+    expect(body, '取消时没有补一次贴边（连带补置顶）').toMatch(/if \(wasDragging\) \{\s*scheduleSnap\(\)/)
+  })
+
+  it('轮询连续失败后必须清掉 dragging 并补一次贴边', () => {
+    const block = shell.match(/\.catch\(error => \{[\s\S]*?\n {6}\}\)/)?.[0] ?? ''
+
+    expect(block, '轮询的 catch 分支找不到了').not.toBe('')
+    // 一次 IPC 抖动不该直接放弃（那会退回「按住时提前贴边」的老毛病），所以必须先数连续失败。
+    expect(block, '没有连续失败计数：一次抖动就直接放弃').toMatch(/dragPollFailures \+= 1/)
+    expect(block, '放弃轮询时没清 dragging：onMoved 与防抖回调会永远早退').toMatch(/dragging\.value = false/)
+    expect(block, '放弃轮询时没补贴边（连带补置顶）').toMatch(/scheduleSnap\(\)/)
+  })
+
+  it('命令不存在的平台不在轮询里清 dragging（否则按住时提前贴边）', () => {
+    const block = shell.match(/\n {8}if \(pressed === null \|\| pressed === undefined\) \{[\s\S]*?\n {8}\}/)?.[0] ?? ''
+
+    expect(block, 'null 分支找不到了').not.toBe('')
+    expect(block, 'null 分支清了 dragging → onMoved 会在按住时提前贴边').not.toContain('dragging.value = false')
+  })
+})
