@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "UFO 状态桥",
+    "description": "把本 Harness 的会话生命周期事件推给 UFO 的悬浮窗状态灯。",
+    "detail": "docs/DETAIL.zh.md"
+  }
+}

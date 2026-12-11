@@ -24,6 +24,7 @@
 pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod deepseek_harness;
+pub(crate) mod dsh;
 pub(crate) mod qoder;
 pub(crate) mod workbuddy;
 
@@ -32,7 +33,7 @@ use std::{env, path::PathBuf};
 use serde_json::Value;
 
 use crate::modules::agent_status::status::model::{
-    AgentEvent, AgentEventKind, Provider, SCHEMA_VERSION,
+    AgentEvent, AgentEventKind, Provider, TokenTotals, SCHEMA_VERSION,
 };
 
 /// Claude 的 base_url 变量名（settings.json 的 `env` 块 key，也是进程环境变量名）。
@@ -74,6 +75,8 @@ pub(crate) struct AdaptedEvent {
     pub sequence: Option<u64>,
     /// 事件发生时间（毫秒）。
     pub occurred_at_ms: Option<i64>,
+    /// 平台自报的累计用量；平台没有真值时留 None（由 transcript 增量统计）。
+    pub tokens: Option<TokenTotals>,
 }
 
 /// 事件信封：与平台无关、由 hook 外壳填充的字段。
@@ -109,6 +112,7 @@ impl AdaptedEvent {
             transcript_path: self.transcript_path,
             waiting_reason: self.waiting_reason,
             agent_id: self.agent_id,
+            tokens: self.tokens,
         }
     }
 }
@@ -139,10 +143,10 @@ pub(crate) fn adapter_for(provider: Provider) -> Option<&'static dyn HookAdapter
         // WorkBuddy（桌面端，引擎是 CodeBuddy）的 hook 覆盖完备：生命周期四类 + 授权类都有，
         // 走完整 hook 链路。见 `compat::workbuddy` 的模块文档。
         Provider::Workbuddy => Some(&workbuddy::WorkbuddyAdapter),
-        // DeepSeek Harness 没有「事件触发跑一条外部命令」这个扩展点（它的扩展面是 cordis 插件），
-        // 因此**没有适配器**：事件由 `status::deepseek_harness` 从它自己写的会话投影缓存里采集。
-        // 谁照着别家给它配了 hook，会拿到一条明确的 `no hook adapter`，而不是假装收下。
-        Provider::Deepseek => None,
+        // DeepSeek Harness 没有「事件触发跑一条外部命令」这个扩展点，但它的 cordis 插件面能订阅
+        // 会话事件流。`reference/dsh-ufo-plugin/` 那个 Host 插件把这些事件翻成本文件的方言
+        // （`compat::dsh`），再 spawn `ufo --status-hook --provider deepseek` —— 与别家同一条链路。
+        Provider::Deepseek => Some(&dsh::DshAdapter),
     }
 }
 
@@ -671,15 +675,38 @@ mod tests {
         assert!(base_url_env_names(Provider::Deepseek).is_empty());
     }
 
-    /// DeepSeek Harness **没有 hook 适配器**，这是它的真实形态，不是漏登记。
+    /// DeepSeek Harness **有**适配器，但它只认自家插件的方言。
     ///
-    /// 反向护栏 —— 哪天有人给它补一个「什么都吃、什么都归一成 Running」的适配器，
-    /// 就等于凭空造出一条和投影采集器互顶的第二事件源（灯态会来回跳）。
+    /// 护栏的落点从「不要有适配器」变成了「不要什么负载都吃」：真正的 DSH 事件由
+    /// `reference/dsh-ufo-plugin/` 产出（见 `compat::dsh` 的模块文档）。别的负载（没有
+    /// `dialect: "ufo-dsh-plugin"`）必须被静默忽略 —— 否则任何一条塞了 `hook_event_name`
+    /// 的 JSON 都能凭空造出一盏 DSH 的灯。
     #[test]
-    fn deepseek_harness_has_no_hook_adapter_by_design() {
+    fn deepseek_adapter_only_accepts_its_own_plugin_dialect() {
+        let adapter = adapter_for(Provider::Deepseek).expect("DSH 有插件型适配器");
+        let ctx = AdaptContext { cwd: None };
+
+        let foreign = serde_json::json!({
+            "session_id": "s1",
+            "hook_event_name": "QuestionAsked",
+        });
         assert!(
-            adapter_for(Provider::Deepseek).is_none(),
-            "DSH 的事件只能来自投影缓存；给它加适配器等于开第二条事件源"
+            adapter.adapt(&foreign, &ctx).expect("不报错").is_none(),
+            "没有方言标记的负载不该被当成 DSH 事件"
+        );
+
+        let ours = serde_json::json!({
+            "dialect": dsh::DSH_DIALECT,
+            "session_id": "s1",
+            "hook_event_name": "QuestionAsked",
+        });
+        assert_eq!(
+            adapter
+                .adapt(&ours, &ctx)
+                .expect("不报错")
+                .expect("自家方言必须被接受")
+                .kind,
+            AgentEventKind::WaitingForUser
         );
     }
 

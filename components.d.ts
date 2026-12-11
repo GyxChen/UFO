@@ -21,6 +21,7 @@ declare module 'vue' {
     BaseSlider: typeof import('./src/components/ui/BaseSlider.vue')['default']
     BaseSwitch: typeof import('./src/components/ui/BaseSwitch.vue')['default']
     BaseTabs: typeof import('./src/components/ui/BaseTabs.vue')['default']
+    DocsPanel: typeof import('./src/components/DocsPanel.vue')['default']
     FloatingModuleHost: typeof import('./src/components/floating/FloatingModuleHost.vue')['default']
     FloatingModuleSlot: typeof import('./src/components/floating/FloatingModuleSlot.vue')['default']
     FloatingModulesPanel: typeof import('./src/components/floating/FloatingModulesPanel.vue')['default']

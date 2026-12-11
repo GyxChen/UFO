@@ -81,6 +81,8 @@ impl super::HookAdapter for CodexPermissionAdapter {
             transcript_path: super::transcript_path(payload),
             sequence: None,
             occurred_at_ms: None,
+            // Codex 的用量由 rollout 巡检器读，hook 这条路只补授权事件。
+            tokens: None,
         }))
     }
 }

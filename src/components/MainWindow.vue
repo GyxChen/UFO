@@ -2,8 +2,8 @@
 /**
  * 主窗口：两级导航 + 内容区。
  *
- * 一级 tab = 每个声明了设置页的组件各一页 + 右端的「悬浮窗设置」（齿轮图标页签，
- * 一页到底：组件列表 / 格子大小 / 三形态预览 / 版本）；
+ * 一级 tab = 每个声明了设置页的组件各一页 + 右端的「文档」（书本图标页签，渲染内置 md）
+ * 与「悬浮窗设置」（齿轮图标页签，一页到底：组件列表 / 格子大小 / 三形态预览 / 版本）；
  * 二级 tab = 该组件自己的设置分区（切法由组件定义，外壳不参与）。
  *
  * ⚠️ 组件设置页只有一个分区时不渲染二级（只有一个 tab 的 tabbar 是纯噪音）。
@@ -16,7 +16,8 @@
  * 打开某组件设置有两条路：悬浮窗设置页里组件列表行的齿轮，或直接点悬浮窗里的那个组件
  * （外壳发 `OPEN_MODULE_SETTINGS_EVENT` 过来）；两条都落到 `openModuleSettings`。
  *
- * 一级 tabbar 右端另有两格，**语义不同、所在容器也不同**：
+ * 一级 tabbar 右端另有三格，**语义不同、所在容器也不同**：
+ * - 「使用文档」（书本图标）= 一个**标签页**，进 tablist，参与方向键漫游；
  * - 「悬浮窗设置」（齿轮图标）= 一个**标签页**，进 tablist，因此参与方向键漫游；
  * - 主题切换 = 一个**动作**（切深浅色，没有对应页面），走 `BaseTabs` 的 `#actions` 插槽，
  *   刻意留在 tablist 之外。
@@ -24,6 +25,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { FLOATING_MODULE_DEFINITIONS } from '@/modules'
+import DocsPanel from './DocsPanel.vue'
 import FloatingModulesPanel from './floating/FloatingModulesPanel.vue'
 import BaseTabs from './ui/BaseTabs.vue'
 import { OPEN_MODULE_SETTINGS_EVENT, type OpenModuleSettingsPayload } from '@/lib/floating-bridge'
@@ -33,12 +35,16 @@ import { useFloatingModulesStore } from '@/stores/floatingModules'
 import { useThemeStore } from '@/stores/theme'
 import closeIcon from '@/assets/icon/close.svg'
 import gearIcon from '@/assets/icon/gear.svg'
+import docsIcon from '@/assets/icon/docs.svg'
 import logoIcon from '@/assets/icon/ufo_logo.png'
 import moonIcon from '@/assets/icon/moon.svg'
 import sunIcon from '@/assets/icon/sun.svg'
 
 /** 悬浮窗设置页的 tab key；用固定串而不是模块 id，免得将来某个组件真叫这个名字。 */
 const MODULES_TAB = 'floating-window'
+
+/** 文档页的 tab key：齿轮页左边那一格，内容来自 `lib/docs.ts` 的内置 md。 */
+const DOCS_TAB = 'docs'
 
 /** 一个一级页面：某个组件的设置页，或「悬浮窗设置」。 */
 interface MainTab {
@@ -50,7 +56,7 @@ interface MainTab {
   icon?: string
   /** 没有可见文字时必须给的读屏名称 */
   ariaLabel?: string
-  /** 是否靠右（齿轮页），与左侧的内容 tab 视觉分区 */
+  /** 是否靠右（文档 / 齿轮这类工具页），与左侧的内容 tab 视觉分区 */
   end?: boolean
   /** 该页的二级分区；空数组 = 这页没有二级 tabbar */
   sections: FloatingModuleSection[]
@@ -59,13 +65,14 @@ interface MainTab {
 const modules = useFloatingModulesStore()
 const theme = useThemeStore()
 
-/** 一级页面清单：每个有设置页的组件一页（顺序 = 注册表顺序）+ 右端的「悬浮窗设置」（齿轮）。 */
+/** 一级页面清单：每个有设置页的组件一页（顺序 = 注册表顺序）+ 右端的「文档」与「悬浮窗设置」。 */
 const tabs = computed<MainTab[]>(() => [
   ...FLOATING_MODULE_DEFINITIONS.value.filter(hasModuleSettings).map(definition => ({
     key: definition.id,
     label: definition.label,
     sections: definition.settings?.sections ?? [],
   })),
+  { key: DOCS_TAB, label: '', icon: docsIcon, ariaLabel: '使用文档', end: true, sections: [] },
   { key: MODULES_TAB, label: '', icon: gearIcon, ariaLabel: '悬浮窗设置', end: true, sections: [] },
 ])
 
@@ -249,6 +256,18 @@ onBeforeUnmount(() => {
       :aria-labelledby="`main-tab-${MODULES_TAB}`"
     >
       <FloatingModulesPanel @open-settings="openModuleSettings" />
+    </main>
+
+    <!-- 文档页：内置 md（内容见 `lib/docs.ts`）。用 --wide 让左右两列各自滚动，整页不滚。 -->
+    <main
+      v-else-if="activeTab === DOCS_TAB"
+      class="main-window main-window--wide"
+      role="tabpanel"
+      tabindex="0"
+      :id="`main-panel-${DOCS_TAB}`"
+      :aria-labelledby="`main-tab-${DOCS_TAB}`"
+    >
+      <DocsPanel />
     </main>
 
     <main

@@ -13,7 +13,7 @@
  * id 约定（`aria-controls` 要指得到面板）：按钮 = `${idPrefix}-tab-${key}`，
  * 面板 = `${idPrefix}-panel-${key}`，调用方按同一规则给面板加 id。
  */
-import { nextTick, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 
 /** 一个标签页：`key` 既是选中值，也是面板 id 的后缀。 */
 interface BaseTab {
@@ -25,11 +25,11 @@ interface BaseTab {
   icon?: string
   /** 该 tab 的读屏名称；没有可见文字时必须给 */
   ariaLabel?: string
-  /** 是否靠右对齐（工具类 tab）；加在第一个靠右的 tab 上即可把后面的一起推到右端 */
+  /** 是否靠右对齐（工具类 tab）；只有**第一个**靠右的 tab 生效，它把后面的一起推到右端 */
   end?: boolean
 }
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     /** tab 清单；key 既是选中值，也是面板 id 的后缀 */
     tabs: BaseTab[]
@@ -52,6 +52,14 @@ const emit = defineEmits<{
 
 /** tab 按钮元素，用于方向键切换后把焦点移到新选中项（roving tabindex）。 */
 const tabRefs = ref<HTMLButtonElement[]>([])
+
+/**
+ * 第一个靠右 tab 的下标 —— `margin-left:auto` **只加在它身上**。
+ *
+ * `.main-tabs__tab--end` 是一条 auto 外边距：每个靠右 tab 都加一次，剩余空间会被几段 auto
+ * 平均分掉，几个工具 tab 之间反而被拉开空隙。没有靠右 tab 时是 -1，一个都不会命中。
+ */
+const firstEndIndex = computed(() => props.tabs.findIndex(tab => tab.end))
 
 function setTabRef(el: unknown, index: number) {
   if (el) tabRefs.value[index] = el as HTMLButtonElement
@@ -89,7 +97,7 @@ function onKeydown(event: KeyboardEvent, index: number, tabs: BaseTab[]) {
         type="button"
         role="tab"
         class="main-tabs__tab"
-        :class="{ 'main-tabs__tab--active': modelValue === tab.key, 'main-tabs__tab--icon': !!tab.icon, 'main-tabs__tab--end': tab.end }"
+        :class="{ 'main-tabs__tab--active': modelValue === tab.key, 'main-tabs__tab--icon': !!tab.icon, 'main-tabs__tab--end': tab.end && index === firstEndIndex }"
         :aria-selected="modelValue === tab.key"
         :aria-label="tab.ariaLabel"
         :aria-controls="`${idPrefix}-panel-${tab.key}`"

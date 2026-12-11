@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "UFO status bridge",
+    "description": "Sends this Harness's session lifecycle events to the UFO floating status light.",
+    "detail": "docs/DETAIL.md"
+  }
+}

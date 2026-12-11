@@ -591,6 +591,9 @@ html.is-tooltip-window #app {
 
 .main-tabs--chips .main-tabs__tab {
   @apply mb-0 rounded-full px-2.5 py-1 text-[12px];
+  /* ⚠️ 未选中不改字色：二级胶囊只靠底色与字重表达选中态。
+     一级 tabbar 的「灰未选中」是给它自己那排用的；胶囊贴在它下面，再灰一层会显得整页发暗。 */
+  color: var(--ufo-text);
 }
 
 .main-tabs--chips .main-tabs__tab:hover {

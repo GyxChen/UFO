@@ -131,6 +131,8 @@ impl HookAdapter for WorkbuddyAdapter {
             sequence: number_field(payload, &["sequence", "seq"]),
             occurred_at_ms: number_field(payload, &["occurred_at_ms", "timestamp_ms"])
                 .and_then(|value| i64::try_from(value).ok()),
+            // WorkBuddy 的会话日志里没有任何 usage 数值（见模块文档第 2 条），所以没有 token。
+            tokens: None,
         }))
     }
 }

@@ -1002,6 +1002,7 @@ mod tests {
             prompt: None,
             transcript_path: None,
             agent_id: None,
+            tokens: None,
         }
     }
 

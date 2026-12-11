@@ -191,7 +191,10 @@ $exe = "E:\workspace\AIProjects\ufo\src-tauri\target\debug\tauri-app.exe"
 
 选路判据：**平台的事件能覆盖生命周期吗？** Codex 的教训（实测）是三条 —— 没有错误类事件（429/502 不触发任何 hook）、中断路径不触发、且 hook 会**静默失效**（一段时间一次都不调用、四处日志无报错）。任一条命中就走路径 B，hook 只留极窄的补漏口子。
 
-📌 还有一种更彻底的情形：**平台根本没有 hook 这个扩展点**。DeepSeek Harness 就是 —— 它的扩展面是 cordis 插件，「配置一条命令、事件触发时执行」在那里不存在。这种平台连补漏口子都不用留：`compat::adapter_for(Provider::Deepseek)` 直接返回 `None`（谁配了 hook 会拿到明确的 `no hook adapter`），事件全部由路径 B 的采集器从**会话投影缓存**里读（`status/deepseek_harness.rs`，范本比 `codex_rollout.rs` 简单：数据源是一份整份快照而非追加日志）。
+📌 还有一种更彻底的情形：**平台根本没有 hook 这个扩展点**。DeepSeek Harness 就是 —— 它的扩展面是 cordis 插件，「配置一条命令、事件触发时执行」在那里不存在。这种平台有两条出路，DSH 现在走的是第二条：
+
+1. 路径 B：读平台自己写的日志/缓存（早先的 `status/deepseek_harness.rs` 读会话投影缓存就是这么做的）。⚠️ 它的天花板是**投影里有什么**：DSH 的 `userQuestions` 只折 timed 形态的 `ask_user_question`，而默认是阻塞形态，于是「它在等我回答」这一档永远看不见。
+2. **我们写一个 Host 插件去当它的 hook**：插件订阅平台的事件流，翻成 UFO 自己的方言，再 spawn `ufo --status-hook`（`reference/dsh-ufo-plugin/` + `compat/dsh.rs`）。这条路的代价是多一个要装进对方 profile 的包，好处是回到与路径 A 完全同构的链路，且能拿到日志里根本没有的时刻。
 
 ## 8. 路径 A：有 hook 能力的平台
 
@@ -230,7 +233,7 @@ fn adapt(&self, payload: &Value, ctx: &AdaptContext<'_>) -> Result<Option<Adapte
 
 `status/compat/` 对外只有两样东西：`HookAdapter` trait 与 `adapter_for(provider)` 注册表（表 T3 的第 3 步）。除此之外，目录内的分工是硬约定：
 
-- `claude.rs` / `codex.rs` / `qoder.rs` / `workbuddy.rs` / `deepseek_harness.rs` **互不引用**，各自独占自己平台的全部知识：字段别名表、事件名表、`base_url` 来源、提问的提取与裁剪、子代理 `agent_id` 的判定。⚠️ **共用一张表 = 改一个平台会静默带偏另一个平台的灯** —— 几家的事件名与注入模板恰好长得都不一样（WorkBuddy 与 Claude 甚至同源到事件名几乎一致），这种回归一旦种下极难复现。⚠️ 没有 hook 的平台（DeepSeek Harness）把同样的知识落在**采集侧**的那一对文件里（`compat/<x>.rs` 存平台知识 + `status/<x>.rs` 存发现/去重），边界规则不变。
+- `claude.rs` / `codex.rs` / `qoder.rs` / `workbuddy.rs` / `dsh.rs` **互不引用**，各自独占自己平台的全部知识：字段别名表、事件名表、`base_url` 来源、提问的提取与裁剪、子代理 `agent_id` 的判定。⚠️ **共用一张表 = 改一个平台会静默带偏另一个平台的灯** —— 几家的事件名与注入模板恰好长得都不一样（WorkBuddy 与 Claude 甚至同源到事件名几乎一致），这种回归一旦种下极难复现。⚠️ `deepseek_harness.rs` 是个例外：它只剩 endpoint 这条**平台事实**（profile 覆盖 → 目录表 → 身份常量），事件侧已经由 `dsh.rs` 与配套的 Host 插件接管。
 - `compat/mod.rs` 只放**与平台无关**的通用工具：多别名取值、事件名归一化（`normalize_event_name`）、未知事件兜底（`fallback_kind`）、错误短路判定（`error_code` / `outcome`）、裁剪额度、`agent_id` / `transcript_path` 提取，以及下面那个提问标签引擎（`apply_tag_rules` / `build_tag_rules`）。
 - 一段代码该写在哪儿，只问一句：**它知不知道自己是哪个平台？** 知道就留在 `<platform>.rs`，不知道才配进 `mod.rs`。
 

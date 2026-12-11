@@ -58,6 +58,26 @@ describe('BaseTabs', () => {
     expect(iconTab.classes()).toContain('main-tabs__tab--end')
   })
 
+  it('右对齐只标记第一个 end tab，多个工具 tab 之间不会被拉开空隙', () => {
+    // `--end` 是一条 margin-left:auto：每个都加会把剩余空间分掉，两格之间出现空隙。
+    const wrapper = mount(BaseTabs, {
+      props: {
+        tabs: [
+          { key: 'agent-status', label: 'Agent 状态灯' },
+          { key: 'docs', icon: '/docs.svg', ariaLabel: '使用文档', end: true },
+          { key: 'floating-window', icon: '/gear.svg', ariaLabel: '悬浮窗设置', end: true },
+        ],
+        modelValue: 'agent-status',
+        idPrefix: 'main',
+      },
+    })
+
+    const [content, docs, gear] = wrapper.findAll('[role="tab"]')
+    expect(content.classes()).not.toContain('main-tabs__tab--end')
+    expect(docs.classes()).toContain('main-tabs__tab--end')
+    expect(gear.classes()).not.toContain('main-tabs__tab--end')
+  })
+
   it('emits on click but stays quiet when re-selecting the current tab', async () => {
     const wrapper = mount(BaseTabs, {
       props: { tabs, modelValue: 'floating-window', idPrefix: 'main' },

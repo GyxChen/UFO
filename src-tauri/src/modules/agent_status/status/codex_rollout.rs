@@ -583,6 +583,8 @@ impl WatchedSession {
             // rollout 侧的灯态都不是「等人操作」（那条只能由 PermissionRequest 补），故恒为空。
             waiting_reason: None,
             agent_id: None,
+            // Codex 的用量走 `updates.tokens` 通道（见巡检器），事件本身不带。
+            tokens: None,
         }
     }
 }

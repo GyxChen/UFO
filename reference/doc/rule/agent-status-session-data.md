@@ -78,7 +78,7 @@ Codex 的 token **不在 `tokens.rs`**（那个文件只管 Claude 系 transcrip
 
 rollout 链路的其余部分（发现/播种/增量/去抖）见接入指南 §9 与 hooks 篇「Codex」节。
 
-📌 **DeepSeek Harness 的用量也不走 `tokens.rs`**：它由 `status/deepseek_harness.rs` 从会话投影的 `rows.tokenUsage.val.totals` 里直接读，同样是**会话级累计值**（取 max 即地板），字段口径与 Anthropic 同向（`uncachedInputTokens` 不含缓存、`cacheReadTokens` / `cacheWriteTokens` 单列），因此四个字段一一映射、**不用**像 Codex 那样把缓存减出来。当前提问同理：来自投影的 `turnOutline.turns[].prompt`，不走 hook。
+📌 **DeepSeek Harness 的用量也不走 `tokens.rs`**：它由 `reference/dsh-ufo-plugin/` 从会话投影的 `tokenUsage` 读 wire view（四个数就是 `uncachedInputTokens` / `cacheReadTokens` / `cacheWriteTokens` / `outputTokens`），随事件带在线协议的 `tokens` 字段上，`apply_status_event` 收到就 `set_tokens`。字段口径与 Anthropic 同向（`uncachedInputTokens` 不含缓存、`cacheReadTokens` / `cacheWriteTokens` 单列），因此一一映射、**不用**像 Codex 那样把缓存减出来。当前提问同理：来自插件的 `PromptSubmit`（`user/message` 的正文），不读投影。
 
 ### 2.4 token 地板：`merge_token_floor`
 

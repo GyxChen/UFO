@@ -126,6 +126,8 @@ impl HookAdapter for QoderAdapter {
             sequence: number_field(payload, &["sequence", "seq"]),
             occurred_at_ms: number_field(payload, &["occurred_at_ms", "timestamp_ms"])
                 .and_then(|value| i64::try_from(value).ok()),
+            // Qoder 与 Claude 同构：用量在 transcript 里，由 TokenTracker 统计。
+            tokens: None,
         }))
     }
 }

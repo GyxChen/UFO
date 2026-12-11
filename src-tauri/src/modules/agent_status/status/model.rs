@@ -190,6 +190,13 @@ pub struct AgentEvent {
     /// 旧事件缺此字段时反序列化为 None。
     #[serde(default)]
     pub agent_id: Option<String>,
+    /// 平台自报的累计用量；其余平台为 None（它们的用量由 transcript 增量统计）。
+    ///
+    /// ⚠️ 这是**新增的可选字段**：旧事件缺它反序列化为 None，`SCHEMA_VERSION` 不因此递增。
+    /// 目前只有 DSH 的 Host 插件会填 —— 它的用量真值在投影里，插件顺手带过来，
+    /// UFO 因此不必为了 token 再去读那份投影缓存。
+    #[serde(default)]
+    pub tokens: Option<TokenTotals>,
 }
 
 /// 一个会话累计消耗的 token。
@@ -390,6 +397,13 @@ mod tests {
             transcript_path: Some("/tmp/sess-123.jsonl".to_string()),
             waiting_reason: Some("是否允许我访问官网".to_string()),
             agent_id: Some("agent-abc".to_string()),
+            // 这条契约测试顺带锁住「新增可选字段不改变旧事件的语义」：带上用量也能往返。
+            tokens: Some(TokenTotals {
+                input_tokens: 10,
+                cache_creation_input_tokens: 2,
+                cache_read_input_tokens: 300,
+                output_tokens: 40,
+            }),
         };
         let json = serde_json::to_string(&event).unwrap();
         let deserialized: AgentEvent = serde_json::from_str(&json).unwrap();

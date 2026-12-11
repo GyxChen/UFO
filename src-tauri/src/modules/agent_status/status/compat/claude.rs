@@ -73,6 +73,8 @@ impl HookAdapter for ClaudeAdapter {
             sequence: number_field(payload, &["sequence", "seq"]),
             occurred_at_ms: number_field(payload, &["occurred_at_ms", "timestamp_ms"])
                 .and_then(|value| i64::try_from(value).ok()),
+            // Claude 的用量在 transcript 里，hook payload 不带：由 monitor 的 TokenTracker 统计。
+            tokens: None,
         }))
     }
 }
@@ -175,7 +177,8 @@ fn provider_base_url(provider: Provider, cwd: Option<&Path>) -> Option<String> {
         // 放进同一张路径表迟早会串味。
         Provider::Workbuddy => None,
         // DeepSeek Harness 的 endpoint 不按固定 key 从某个文件里取：它跟着**会话选的 provider**
-        // 走，由 `compat::deepseek_harness::resolve_endpoint` 求值，采集器直接写进事件。
+        // 走，由 `compat::dsh` 的适配器求值（`resolve_endpoint_with_hint`：用户覆盖 → 插件带来的
+        // 目录值 → 静态表 → 身份常量），事件里直接带着结果。
         Provider::Deepseek => None,
     };
 

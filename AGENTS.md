@@ -19,7 +19,7 @@ UFO 是一块**可拼装的悬浮窗**：显示 Claude / Codex / Qoder / WorkBud
 | --- | --- |
 | 悬浮窗外壳 / 模块契约 / 格子与缩放 / Rust 侧 / 新增组件步骤 | `reference/doc/guide/floating-module-guide.md` |
 | 视觉 token、主窗导航与版面（tips 角标、两级 tab、`fill` 高度链） | `reference/doc/rule/visual-style.md` |
-| 平台 hook 契约、灯态语义与子代理红线、Codex rollout、DSH 会话投影 | `reference/doc/rule/agent-status-hooks.md` |
+| 平台 hook 契约、灯态语义与子代理红线、Codex rollout、**DSH 的 Host 插件桥**（插件调 hook） | `reference/doc/rule/agent-status-hooks.md` |
 | 会话数据链：token / base_url / prompt 采集、会话存档 | `reference/doc/rule/agent-status-session-data.md` |
 | Endpoint 档案、代理解析器、QuickJS 流程脚本沙盒 | `reference/doc/rule/agent-status-endpoint-flow.md` |
 | 接入一个新平台（改动清单与验收） | `reference/doc/guide/agent-status-platform-onboarding-guide.md` |

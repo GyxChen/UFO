@@ -1,0 +1,19 @@
+# UFO 状态桥：DSH 的会话生命周期事件 → UFO 悬浮窗状态灯。
+#
+# 安装后在「插件」面板里能看到这一行；改 config 即可调整行为（不需要重装）：
+#   command     UFO 可执行文件的命令名或绝对路径。默认 `ufo`（安装器已把它的目录写进
+#               用户 PATH）。开发期把它指向 debug 产物，例如
+#               `E:\workspace\AIProjects\ufo\src-tauri\target\debug\tauri-app.exe`。
+#   timeoutMs   单次 hook 进程的最长存活时间（毫秒），默认 3000。
+#   enabled     置 false 可在原地停用，用来比对「有插件 / 没插件」的差异。
+#
+# ⚠️ 一个 profile 装一次：desktop 与 web 是两个独立的 profile，各自的会话由各自的
+# DSH 进程托管，插件只在自己那个进程里能看到事件。
+- insert:
+    - id: ufo-status-bridge
+      name: '@ufo/dsh-status-bridge'
+      config:
+        # ⚠️ 开发期指向本仓的 debug 产物（它已经带 deepseek 适配器，而 PATH 上的
+        # `ufo` 还是旧正式版）。发布版带适配器之后，把这一行改回 `command: ufo`，
+        # 或直接删掉 config 用默认值。
+        command: 'E:\workspace\AIProjects\ufo\src-tauri\target\debug\tauri-app.exe'
