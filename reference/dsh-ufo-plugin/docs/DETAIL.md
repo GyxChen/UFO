@@ -27,6 +27,9 @@ bridge except the cumulative usage numbers UFO already displays.
 
 - UFO with the `deepseek` hook adapter (the version in this repository; 1.0.3 and older answer
   `no hook adapter for Deepseek`).
+- This Harness at `0.3.0-rc.1` or newer (`engines.dsh`). The bridge reaches the root context
+  through the `Context.root` symbol, the only form cordis has offered since `4.0.0-rc.12`; on an
+  older Harness the row installs but never activates.
 - `ufo` on `PATH`, or set `command` in the row's `config` to the executable's full path — useful
   while testing a development build.
 
@@ -44,6 +47,10 @@ bridge except the cumulative usage numbers UFO already displays.
 2. Ask the agent something that makes it call `ask_user_question`, or trigger an approval. The
    light should turn yellow within a second, and back to green once you answer.
 3. UFO's **status log** (`转灯日志`) should show `light_transition` rows whose `source` is `hook`.
+
+No row at all means the bridge never called the hook. Check the row is still **active** in
+**Plugins** first: when `apply` throws, the Harness marks the row inactive, never retries, and never
+spawns the hook — a Harness upgrade that changes a Cordis API looks exactly like that.
 
 ## Limits
 

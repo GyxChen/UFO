@@ -16,6 +16,9 @@
  * 设计约束（改之前先读 UFO 的 `reference/doc/rule/agent-status-hooks.md`）：
  * - **不许阻塞会话**：spawn 不 await、不写 stdout，失败只记日志；
  * - **不许抛异常**：插件跑在 DSH Host 进程里，一个未捕获异常会打断用户正在跑的会话；
+ * - **不许假设 DSH 的 cordis 版本**：`ctx.root` 在 cordis 4.0.0-rc.12 就被删了（0.3.0-rc.1 上是
+ *   4.2.0），改按全局符号取根 ctx（见 `ROOT_CONTEXT`）—— 否则注册 waterfall 那一句就抛
+ *   TypeError，DSH 会把整行插件标成未生效，灯一盏都不亮；
  * - **只报灯要动的事件**：`tool/call` / `tool/result` 一律不报 —— 一轮里几十条，
  *   每条起一个进程不值得，绿常亮由 turn 边界概括；
  * - 同一会话的事件**串行发送**：spawn 是异步的，并发会让「黄」和「绿」乱序到达。
@@ -56,6 +59,16 @@ const KEEPALIVE_MS = 30_000
 const MAX_PROMPT_CHARS = 4_000
 
 /**
+ * 根上下文的符号键。
+ *
+ * cordis 4.0.0-rc.12 起 `ctx.root` 这个属性已被移除，只剩 `ctx[Context.root]`；而 `Context.root`
+ * 就是全局符号 `Symbol.for('cordis.root')`（cordis 的 `utils.ts` 里就是这么定义的）。用全局符号
+ * 去取，插件不必 `import '@deepseek-ai/cordis'` —— 本包是按目录 link 装进 profile 的，
+ * 解析不到 DSH 自己的 node_modules。
+ */
+const ROOT_CONTEXT = Symbol.for('cordis.root')
+
+/**
  * 安装一个 DSH 插件行。
  *
  * @param {import('@deepseek-ai/cordis').Context} ctx - 插件上下文。
@@ -87,6 +100,31 @@ export function apply(ctx, config = {}) {
 
   /** 失败只警告一次：hook 每条事件都会调，刷屏会把宿主日志里真正有用的行淹掉。 */
   let warned = false
+
+  /**
+   * 根上下文。提问 waterfall 只能挂在它上面（原因见 `user-questions/request` 那段注释）。
+   *
+   * 三级兜底：符号（cordis ≥4.0.0-rc.12）→ 老属性 `ctx.root`（更早的 cordis）→ 自身
+   * （最老的形态，至少不抛；那时 waterfall 收不到 scope，黄灯会缺，但绿灯照常）。
+   */
+  const root = ctx[ROOT_CONTEXT] ?? ctx.root ?? ctx
+
+  /**
+   * 按名取一个**可选**服务（不写进 `inject`，缺了不该拦住插件激活）。
+   *
+   * `ctx.get` 是 cordis 4 的「不带 inject 读取」入口：服务没提供（或提供它的 fiber 不在
+   * active）时返回 `undefined`，不抛；直接写 `ctx.sessionProjections` 则会走 cordis 的访问检查。
+   *
+   * @param {string} name - 服务键（`llm` / `sessionProjections` …）。
+   * @returns {object | undefined} 服务实例，取不到就是 undefined。
+   */
+  function service(name) {
+    try {
+      return ctx.get?.(name) ?? undefined
+    } catch {
+      return undefined
+    }
+  }
 
   /**
    * 记一条告警（只记第一条）。
@@ -125,7 +163,7 @@ export function apply(ctx, config = {}) {
   function endpointOf(provider) {
     if (provider === undefined) return undefined
     try {
-      const entries = ctx.llm?.listConfigurableProviders?.() ?? []
+      const entries = service('llm')?.listConfigurableProviders?.() ?? []
       const hit = entries.find(entry => entry?.provider === provider)
       return typeof hit?.defaultBaseURL === 'string' ? hit.defaultBaseURL : undefined
     } catch {
@@ -142,7 +180,9 @@ export function apply(ctx, config = {}) {
    */
   function tokensOf(session) {
     try {
-      const usage = ctx.sessionProjections?.snapshot?.(session, ['tokenUsage'])?.values?.tokenUsage
+      // `getProjections` 是现行读脸；旧的 `snapshot` 在 0.3.0-rc.1 上只剩一条 deprecated 转发。
+      const snapshot = service('sessionProjections')?.getProjections?.(session, ['tokenUsage'])
+      const usage = snapshot?.values?.tokenUsage
       if (usage === undefined || usage === null) return undefined
       return {
         input: Number(usage.uncachedInputTokens ?? 0),
@@ -349,31 +389,40 @@ export function apply(ctx, config = {}) {
   //
   // 这就是「黄灯」的来源。`next()` 返回 = 用户答完 / 取消 / 超时放行，这一刻回到绿。
   //
-  // ⚠️ 必须挂在 **`ctx.root`** 上：DSH 派发它时带的是 agent 的 scope
-  // （`ctx.waterfall(scopeTarget(agent, agent), …)`），只有 agent 的**祖先**能收到。
-  // 插件自己的 ctx 是 agent 的兄弟节点，收不到 —— 实测：session/event 一直正常，
-  // 但提问时一条都没发出来。根 ctx 上的监听不会被插件自动回收，所以自己登记 disposer。
-  const disposeQuestions = ctx.root.on('user-questions/request', async (request, next) => {
-    const session = request?.agent?.session
-    if (session !== undefined) waiting.add(session.id)
-    try {
-      if (session !== undefined) {
-        emit(session, 'QuestionAsked', { waiting_reason: questionText(request?.questions) })
-      }
-    } catch (error) {
-      ctx.logger?.warn?.(`ufo-status-bridge: question notify failed: ${String(error)}`)
-    }
-    try {
-      return await next()
-    } finally {
+  // ⚠️ 必须挂在**根 ctx** 上，并且带 `{ global: true, prepend: true }`：
+  //
+  // - DSH 派发它时带的是 agent 的 scope（`ctx.waterfall(scopeTarget(agent, agent), …)`），
+  //   cordis 会用该 scope 过滤监听器；`global: true` 让这条监听器跳过过滤，任何会话的提问都收得到。
+  //   只靠「根 ctx 是祖先」在 0.3.0-rc.1 上**不够**：实测（2026-12-14）根 ctx 上的监听依旧收不到，
+  //   而 `session/event` 一直正常 —— 于是灯能变绿、就是不变黄，这种半瘫最难查。
+  // - `prepend: true` 让它在任何「认领请求」的应答方之前跑；waterfall 里后来者一认领，后面的监听器就
+  //   不会再执行，插件必须排在前面才看得见这一档。
+  // - 根 ctx 上的监听不会被插件自动回收，所以自己用 `ctx.effect` 登记 disposer。
+  const disposeQuestions = root.on(
+    'user-questions/request',
+    async (request, next) => {
+      const session = request?.agent?.session
+      if (session !== undefined) waiting.add(session.id)
       try {
-        // 正常路径：答案一到就回绿。没走到这里也不要紧 —— 下游第一条事件会由 `settleWaiting` 兜住。
-        if (session !== undefined) settleWaiting(session, session.seq)
+        if (session !== undefined) {
+          emit(session, 'QuestionAsked', { waiting_reason: questionText(request?.questions) })
+        }
       } catch (error) {
-        ctx.logger?.warn?.(`ufo-status-bridge: question settle notify failed: ${String(error)}`)
+        ctx.logger?.warn?.(`ufo-status-bridge: question notify failed: ${String(error)}`)
       }
-    }
-  })
+      try {
+        return await next()
+      } finally {
+        try {
+          // 正常路径：答案一到就回绿。没走到这里也不要紧 —— 下游第一条事件会由 `settleWaiting` 兜住。
+          if (session !== undefined) settleWaiting(session, session.seq)
+        } catch (error) {
+          ctx.logger?.warn?.(`ufo-status-bridge: question settle notify failed: ${String(error)}`)
+        }
+      }
+    },
+    { global: true, prepend: true },
+  )
   ctx.effect(() => () => disposeQuestions?.())
 
   // ── 会话结束：停保活、收灯。同时丢掉这条会话的路由缓存，避免长期运行越攒越多。 ──

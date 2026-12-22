@@ -1,9 +1,12 @@
 {
   "name": "@ufo/dsh-status-bridge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Push DeepSeek Harness session lifecycle events to the UFO floating status light.",
+  "engines": {
+    "dsh": "^0.3.0-rc.1"
+  },
   "exports": {
     ".": "./index.js",
     "./locale/*.json": "./locale/*.json",
