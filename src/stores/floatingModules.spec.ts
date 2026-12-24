@@ -1,4 +1,4 @@
-﻿// @vitest-environment happy-dom
+// @vitest-environment happy-dom
 
 /**
  * 外壳配置 store 的启动路径：**首帧 IPC 可能比后端状态注册更早**，
@@ -67,5 +67,38 @@ describe('floatingModules store 启动', () => {
     await store.start()
 
     expect(listenMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('floatingModules store 排序', () => {
+  it('writes order for a default-enabled plugin that is not in config yet', async () => {
+    const store = useFloatingModulesStore()
+    store.applyConfig({
+      schema_version: 1,
+      revision: 3,
+      modules: [
+        { id: 'agent-status', enabled: true, order: 0 },
+        { id: 'legacy-module', enabled: false, order: 1 },
+      ],
+      module_settings: { 'usage-board': { token_unit: 'usd' } },
+    })
+    let saved: FloatingModuleConfig | undefined
+    invokeMock.mockImplementation(async (command: string, args?: { config?: FloatingModuleConfig }) => {
+      if (command !== 'set_floating_module_config' || !args?.config) throw new Error(`unexpected command: ${command}`)
+      saved = args.config
+      return { ...args.config, revision: args.config.revision + 1 }
+    })
+
+    await store.updateModuleOrder(['usage-board', 'agent-status'], id => id === 'usage-board')
+
+    expect(saved?.modules).toEqual([
+      { id: 'agent-status', enabled: true, order: 1 },
+      { id: 'legacy-module', enabled: false, order: 3 },
+      { id: 'usage-board', enabled: true, order: 0 },
+    ])
+    // 其它配置块整块原样保留。
+    expect(saved?.module_settings).toEqual({ 'usage-board': { token_unit: 'usd' } })
+    // 回写的新配置已应用到本地 store：列表顺序立刻以它为准。
+    expect(store.config?.modules.find(entry => entry.id === 'usage-board')?.order).toBe(0)
   })
 })

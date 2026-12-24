@@ -965,6 +965,21 @@ html.is-tooltip-window #app {
   @apply m-0 flex list-none flex-col gap-1 p-0;
 }
 
+/* 排序中：整份列表禁选文字，指针离开手柄也保持抓取光标（指针已被手柄捕获）。 */
+.module-catalog__rows--sorting {
+  @apply select-none;
+  cursor: grabbing;
+}
+
+/*
+ * 排序中其它行按落点让位：只动 transform（合成层），过渡短而柔和。
+ * 被拖行要逐帧跟手，单独关掉过渡；它抬起一层，用强调描边 + 浮窗落影表明正被抓起。
+ */
+.module-catalog__rows--sorting .module-row {
+  transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  will-change: transform;
+}
+
 /* 组件行：序号 + 名称/说明 + 需求格数 + 齿轮 + 开关 + 拖拽手柄。 */
 .module-row {
   @apply flex items-center gap-2 rounded-lg px-2 py-1.5;
@@ -976,12 +991,20 @@ html.is-tooltip-window #app {
   opacity: 0.55;
 }
 
+/* 被抓起的那一行：抬到最上层、描边 + 落影；位移在行内 style 上逐帧跟随指针。 */
 .module-row--dragging {
-  opacity: 0.4;
+  position: relative;
+  z-index: 2;
+  opacity: 1;
+  background-color: var(--ufo-surface-2);
+  background-image: linear-gradient(var(--ufo-overlay-raised), var(--ufo-overlay-raised));
+  border-color: var(--ufo-accent);
+  box-shadow: var(--ufo-floating-shadow);
+  cursor: grabbing;
 }
 
-.module-row--drop-target {
-  border-color: var(--ufo-accent);
+.module-catalog__rows--sorting .module-row--dragging {
+  transition: none;
 }
 
 .module-row__order {
@@ -1041,6 +1064,12 @@ html.is-tooltip-window #app {
 .module-row__handle {
   cursor: grab;
   letter-spacing: -2px;
+  touch-action: none;
+  user-select: none;
+}
+
+.module-catalog__rows--sorting .module-row__handle {
+  cursor: grabbing;
 }
 
 .module-row__gear:focus-visible,
@@ -1467,6 +1496,10 @@ textarea {
 @media (prefers-reduced-motion: reduce) {
   .agent-status-module__item.is-flashing .agent-status-module__dot {
     animation: none;
+  }
+
+  .module-catalog__rows--sorting .module-row {
+    transition: none;
   }
 }
 

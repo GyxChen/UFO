@@ -150,13 +150,14 @@ export const useFloatingModulesStore = defineStore('floating-modules', {
 
     /**
      * 按给定 id 顺序重排模块（组件列表拖拽 / 键盘排序后调用）。
-     * 只改 order 字段，启用状态与其它配置原样保留。
+     * 已有条目只改 order 字段，启用状态与其它配置原样保留；
+     * 配置里还没有的模块（如刚装的插件）按 `defaultEnabledOf` 补一条，否则顺序写不进去。
      */
-    async updateModuleOrder(orderedIds: readonly string[]) {
+    async updateModuleOrder(orderedIds: readonly string[], defaultEnabledOf: (id: string) => boolean) {
       const current = this.config ?? fallbackConfig
       try {
         this.applyConfig(await invoke<FloatingModuleConfig>('set_floating_module_config', {
-          config: { ...current, modules: applyModuleOrder(current.modules, orderedIds) },
+          config: { ...current, modules: applyModuleOrder(current.modules, orderedIds, defaultEnabledOf) },
         }))
       } catch (error) {
         console.warn('failed to update floating module order', error)

@@ -8,10 +8,13 @@ import {
 import {
   activateModules,
   allocatedCells,
+  applyModuleOrder,
   configCellPx,
+  dropIndexForPointer,
   enabledModuleDefinitions,
   isModuleEnabled,
   moduleCellShares,
+  orderedModuleDefinitions,
   resolveWindowCells,
   type FloatingModuleConfig,
   type FloatingModuleDefinition,
@@ -230,5 +233,84 @@ describe('activateModules', () => {
     expect(() => stop()).not.toThrow()
     expect(warn).toHaveBeenCalledTimes(2)
     warn.mockRestore()
+  })
+})
+
+describe('组件排序的纯函数', () => {
+  /** 造一条最小定义：排序只读 id / defaultEnabled。 */
+  function definition(id: string, defaultEnabled = false): FloatingModuleDefinition {
+    return {
+      id,
+      label: id,
+      description: '',
+      version: 1,
+      defaultEnabled,
+      supportedLayouts: ['square'],
+      component: {} as never,
+    }
+  }
+
+  it('dragging a row across another row midpoint changes its final index', () => {
+    // 三行中心分别在 10 / 30 / 50：被拖行自己的中线不参与比较。
+    const centers = [10, 30, 50]
+    expect(dropIndexForPointer(centers, 0, 5)).toBe(0)
+    expect(dropIndexForPointer(centers, 0, 31)).toBe(1)
+    expect(dropIndexForPointer(centers, 0, 49)).toBe(1)
+    expect(dropIndexForPointer(centers, 0, 60)).toBe(2)
+    expect(dropIndexForPointer(centers, 2, 25)).toBe(1)
+    expect(dropIndexForPointer(centers, 2, 5)).toBe(0)
+    // 指针拖出列表上下界时夹在首尾，空列表不崩。
+    expect(dropIndexForPointer(centers, 1, -100)).toBe(0)
+    expect(dropIndexForPointer(centers, 1, 999)).toBe(2)
+    expect(dropIndexForPointer([], 0, 10)).toBe(0)
+  })
+
+  it('materializes a missing plugin entry with its default enabled state', () => {
+    const next = applyModuleOrder(
+      [
+        { id: 'agent-status', enabled: true, order: 0 },
+        { id: 'legacy-module', enabled: false, order: 1 },
+      ],
+      ['usage-board', 'agent-status', 'quiet-module'],
+      id => id !== 'quiet-module'
+    )
+
+    // 已有条目只改 order；缺的插件补 enabled（按定义默认值）；卸载残留保持相对顺序排在后面。
+    expect(next).toEqual([
+      { id: 'agent-status', enabled: true, order: 1 },
+      { id: 'legacy-module', enabled: false, order: 4 },
+      { id: 'usage-board', enabled: true, order: 0 },
+      { id: 'quiet-module', enabled: false, order: 2 },
+    ])
+    // 写回后的排序读出来就是用户拖出来的先后（插件在前），残留条目不影响列表。
+    const config: FloatingModuleConfig = {
+      schema_version: 1,
+      revision: 1,
+      modules: next,
+      module_settings: {},
+    }
+    const ordered = orderedModuleDefinitions(config, [
+      definition('agent-status', true),
+      definition('usage-board', true),
+      definition('quiet-module'),
+    ])
+    expect(ordered.map(item => item.id)).toEqual(['usage-board', 'agent-status', 'quiet-module'])
+  })
+
+  it('keeps existing plugin entries untouched and never duplicates them', () => {
+    const next = applyModuleOrder(
+      [
+        { id: 'agent-status', enabled: true, order: 0 },
+        { id: 'usage-board', enabled: false, order: 1 },
+      ],
+      ['usage-board', 'agent-status'],
+      () => true
+    )
+
+    // 插件原本被用户关掉：拖动不能顺手把它打开。
+    expect(next).toEqual([
+      { id: 'agent-status', enabled: true, order: 1 },
+      { id: 'usage-board', enabled: false, order: 0 },
+    ])
   })
 })

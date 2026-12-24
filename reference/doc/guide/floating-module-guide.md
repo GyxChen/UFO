@@ -191,7 +191,7 @@ export const FLOATING_MODULE_DEFINITIONS: FloatingModuleDefinition[] = [agentSta
 主窗的组件列表与页面**都由注册表直接渲染**（`FloatingModulesPanel.vue` / `MainWindow.vue` 遍历定义，名字 / 说明 / 默认态全部取自定义），所以加一条注册就多一行、多一页，**不用改这两个文件**。配套的三个外壳口子：
 
 - 启停：`useFloatingModulesStore().updateModuleEnabled(id, enabled)`。
-- 排序：`updateModuleOrder(ids)` —— 拖拽与手柄上的 ↑/↓ 写的是同一个 `order` 字段，配置里还没有该组件时就地补一条。
+- 排序：`updateModuleOrder(ids, defaultEnabledOf)` —— 拖拽与手柄上的 ↑/↓ 写的是同一个 `order` 字段；配置里还没有该组件（如默认启用的插件）时按定义的 `defaultEnabled` 就地补一条，否则顺序写不进去。手柄走 pointer 事件自行捕获排序：被拖行整行沿 Y 轴跟手（夹在列表首尾内），其它行按落点（`dropIndexForPointer` 算各行中线）用 `transform` 过渡让位，落盘期间保持让位视图直到新顺序生效。不依赖 HTML5 drag：Windows WebView2 上 Tauri 的原生 drag-drop 会拦掉页面内拖放。
 - 兜底：配置里没有这个 id 时按定义的 `defaultEnabled` 走（`isModuleEnabled`），因此**新组件不需要写任何配置迁移**。
 
 「悬浮窗设置」页的版面与一级 tabbar 齿轮页签规范见 `../rule/visual-style.md`；本文只补一条实现事实：原「关于」页已删，版本号是左列最下面那张卡（`AboutPanel`）。

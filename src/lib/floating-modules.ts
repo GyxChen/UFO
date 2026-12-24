@@ -267,18 +267,45 @@ export function reorderIds(ids: readonly string[], from: number, to: number): st
 }
 
 /**
- * 按给定 id 顺序重排配置项：列表里的按新序号写 order，
- * 未列出的（配置里有、注册表里没有的旧模块）保持相对顺序排到后面。
+ * 拖拽时按指针纵坐标算落点下标（`centers` 是当前各行中心的纵坐标，按渲染顺序）。
+ *
+ * 被拖的那一行不参与比较：指针越过几行（不含自己）的中线，落点就是几。
+ * 结果夹在 `[0, centers.length - 1]`，空列表返回 0。
+ */
+export function dropIndexForPointer(centers: readonly number[], draggedIndex: number, pointerY: number): number {
+  if (centers.length === 0) return 0
+  let target = 0
+  for (let index = 0; index < centers.length; index += 1) {
+    if (index === draggedIndex) continue
+    if (centers[index] < pointerY) target += 1
+  }
+  return Math.min(Math.max(target, 0), centers.length - 1)
+}
+
+/**
+ * 按给定 id 顺序重排配置项：列表里的按新序号写 order；
+ * 配置里还没有的（新装的组件包 / 新注册模块）按 `defaultEnabledOf` 补一条 ——
+ * 插件默认启用时并不在 `modules` 里，不补这条它的 order 永远写不进去。
+ * 未列出的（已卸载组件留下的旧记录）保持相对顺序排到后面，不丢配置。
  */
 export function applyModuleOrder(
   entries: readonly FloatingModuleConfigEntry[],
-  orderedIds: readonly string[]
+  orderedIds: readonly string[],
+  defaultEnabledOf: (id: string) => boolean
 ): FloatingModuleConfigEntry[] {
   const orderOf = new Map(orderedIds.map((id, index) => [id, index]))
-  return entries.map((entry, index) => ({
+  const known = new Set(entries.map(entry => entry.id))
+  const next = entries.map((entry, index) => ({
     ...entry,
     order: orderOf.get(entry.id) ?? orderedIds.length + index,
   }))
+  for (const id of orderedIds) {
+    const order = orderOf.get(id)
+    if (order === undefined || known.has(id)) continue
+    known.add(id)
+    next.push({ id, enabled: defaultEnabledOf(id), order })
+  }
+  return next
 }
 
 /** 某个形态下的运行时快照。 */
