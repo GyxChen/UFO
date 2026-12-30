@@ -35,6 +35,10 @@
 //!    tooltip 的 token 行不显示。这是已知降级，不是 bug。
 //! 3. **endpoint 要自己读配置**：WorkBuddy 的 API 地址由 `env.CODEBUDDY_BASE_URL` 决定
 //!    （settings 的 `env` 块，或同名进程环境变量），没配时用 [`WORKBUDDY_ENDPOINT`] 这个身份常量。
+//! 4. **「等用户作答」hook 收不到**：桌面端 `AskUserQuestion` 弹窗期间引擎不派发任何 settings
+//!    hook（`PermissionRequest` / `Notification` 只走 SDK hooks 或兜底分支）。这一档由
+//!    `status/workbuddy_transcript.rs` 读会话 transcript 的 `function_call` / `function_call_result`
+//!    配对补出 `WaitingForUser` / `Running`，本适配器不重复处理。
 
 use std::{env, fs, path::{Path, PathBuf}};
 

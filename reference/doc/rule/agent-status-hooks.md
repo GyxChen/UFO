@@ -423,7 +423,7 @@ ufo --status-hook --provider qoder
 
 ## WorkBuddy（桌面端）
 
-WorkBuddy 的引擎是 CodeBuddy，**hook 覆盖完备**（生命周期四类 + 授权类 + 子代理 + 任务类全在），payload 与 Claude Code 同构，因此走完整 hook 链路、不需要第二个事件源。命令格式：
+WorkBuddy 的引擎是 CodeBuddy，**hook 覆盖完备**（生命周期四类 + 授权类 + 子代理 + 任务类全在），payload 与 Claude Code 同构，因此走完整 hook 链路；唯一的例外是「`AskUserQuestion` 等用户作答」这一档：settings hook 收不到，由 `workbuddy_transcript.rs` 读会话 transcript 补漏（见下文「等用户作答」）。命令格式：
 
 ```text
 ufo --status-hook --provider workbuddy
@@ -483,6 +483,19 @@ ufo --status-hook --provider workbuddy
 
 - **子代理**：与 Claude 同 —— 子代理事件与主会话共用 `session_id`，只有 `agent_id` 分得开（`SubagentStart` 必带，`SubagentStop` 可能不带）。
 - **提问标签**：用户消息正文前会挂 `<system-reminder data-role="user-context">` 这类块（会话日志里可直接看到），与 Claude 的注入形态同方向，所以本平台的规则表默认清一色 `drop`（键 `UFO_TAG_RULES_WORKBUDDY`，内置默认在 `compat/workbuddy.rs`）。⚠️ 仍是一平台一份表：改这家不会动到 Claude / Qoder。
+
+### 等用户作答：transcript 巡检补漏（settings hook 收不到）
+
+WorkBuddy 桌面端（实测 5.13.4）在 `AskUserQuestion` 弹窗等人回答期间**不派发任何 settings hook**：引擎的 `requestHostPermission` / `requestSessionAskUserQuestion` 只调 `sdkHooksManager`（SDK hooks），`Notification` 也只在没有 ask handler 的兜底分支才调。实测日志里状态机进入 `pending` 的 10 秒窗口内 `HookExecutor` 零 spawn，唯一一条 hook 是作答之后的 `Stop` —— 所以 `PermissionRequest` / `Notification` 配了也不会亮黄灯。
+
+补漏由 `status/workbuddy_transcript.rs` 做（monitor 线程独占的巡检器，与 `codex_rollout` 同一类做法）：
+
+- **读哪个文件**：hook payload 的 `transcript_path`（`…/.workbuddy[-ai]/projects/<项目>/<session>.jsonl`，`apply_status_event` 里登记，只认 `.jsonl` 后缀）。
+- **认什么行**：`type == "function_call"` 且 `name` ∈ `AskUserQuestion` / `ExitPlanMode` / `AskUserForStructuredInput` → 合成 `WaitingForUser`（事件名 `question_pending`）；同 `callId` 的 `function_call_result` → 合成 `Running`（`question_resolved`）。**普通工具调用不认**（长跑 Bash 同样「有 call 没 result」，不能据此判等人）。
+- **时间差实测**：弹窗出现后约 20ms transcript 就写入 `function_call` 行，作答 / 跳过后写入 result 行；状态机 `PERMISSION_REQUESTED` 与 `function_call` 的时间差 18ms / 27ms。
+- **纪律**：首次登记播种只读历史、不产事件（末尾挂着未闭合提问也只记 pending 不补黄）；与 hook 双向同步去抖基线（作答后 `PreToolUse` 先到 → result 行不再补重复的绿；子代理 hook 事件不参与同步）；主线程终态（Stop / SessionEnd / StopFailure）清掉旧 pending；会话被清理时随 `retain` 丢弃。
+- **为什么不用 `sdk/conversations/<id>.log`**：那是带日期目录、可被关掉的调试日志；transcript 是会话存档（与 Claude transcript / Codex rollout 同类），按会话分文件、只追加、带 `callId` 配对。
+- 转灯日志里这条来源的 `detail.source` 是 `"transcript"`。
 
 ### 三处差异
 

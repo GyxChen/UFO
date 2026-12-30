@@ -8,6 +8,7 @@ mod model;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod tokens;
+mod workbuddy_transcript;
 
 use std::{
     collections::HashSet,
@@ -48,6 +49,7 @@ pub(crate) use model::StatusSource;
 
 use codex_rollout::{BaselineEffect, CodexRolloutWatcher};
 use tokens::TokenTracker;
+use workbuddy_transcript::WorkbuddyTranscriptWatcher;
 
 // 转灯日志：`mod log` 私有，外部（`settings.rs` 转发配置、组合根注册命令）都通过这里点名。
 // 全部收在 `pub(crate)` —— 本 crate 不对外导出 API，放开成 `pub` 只会让私有类型撞上
@@ -265,6 +267,9 @@ fn monitor_loop<R: Runtime + 'static>(app: AppHandle<R>, state: StatusState) {
     let mut tokens = TokenTracker::new();
     // Codex 的事件源：读它自己写的 rollout（hook 实测不可靠），同样由 monitor 独占。
     let mut codex_rollout = CodexRolloutWatcher::new();
+    // WorkBuddy 的「等用户作答」补漏：读会话 transcript 的提问调用（hook 在 AskUserQuestion
+    // 等待期间不派发任何事件），同样由 monitor 独占。
+    let mut workbuddy_transcript = WorkbuddyTranscriptWatcher::new();
     // 上一轮快照的「上游签名」：会话 key → 解析出的 upstream_url。
     // 用于在 cc-switch 里手动切了 provider（无新 hook 事件）时，也能把新上游推到前端。
     let mut last_upstream_sig: Vec<(String, Option<String>)> = Vec::new();
@@ -333,6 +338,7 @@ fn monitor_loop<R: Runtime + 'static>(app: AppHandle<R>, state: StatusState) {
                 &state,
                 &mut tokens,
                 &mut codex_rollout,
+                &mut workbuddy_transcript,
                 EventSource::Rollout,
                 event,
             );
@@ -342,6 +348,21 @@ fn monitor_loop<R: Runtime + 'static>(app: AppHandle<R>, state: StatusState) {
             if let Ok(mut registry) = state.registry.lock() {
                 changed |= registry.set_tokens(&key, totals);
             }
+        }
+
+        // WorkBuddy：transcript 里的提问调用 → 等待 / 恢复两条灯态。
+        // ⚠️ 顺序同样在 inbox 之前：transcript 行是更早发生的事实（弹窗出现时写入，
+        // 作答后 hook 的 PreToolUse 才到），放后手才不会被同一轮的旧字节顶回去。
+        for event in workbuddy_transcript.poll() {
+            changed |= apply_status_event(
+                &app,
+                &state,
+                &mut tokens,
+                &mut codex_rollout,
+                &mut workbuddy_transcript,
+                EventSource::Transcript,
+                event,
+            );
         }
 
         // DeepSeek Harness 的事件走 inbox（DSH 插件 → `--status-hook`），这条循环里没有它的
@@ -354,6 +375,7 @@ fn monitor_loop<R: Runtime + 'static>(app: AppHandle<R>, state: StatusState) {
             &state,
             &mut tokens,
             &mut codex_rollout,
+            &mut workbuddy_transcript,
         );
 
         // 增量读取各会话的 transcript；只有数值真的变了才推快照。
@@ -420,6 +442,7 @@ fn monitor_loop<R: Runtime + 'static>(app: AppHandle<R>, state: StatusState) {
                     let live: HashSet<String> = registry.live_keys();
                     tokens.retain(|key| live.contains(key));
                     codex_rollout.retain(|key| live.contains(key));
+                    workbuddy_transcript.retain(|key| live.contains(key));
                 }
             }
             // 日志按天 / 按量回收（与清理同频；`sweep` 内部还有一道 5 秒限流）。
@@ -537,6 +560,8 @@ enum EventSource {
     Hook,
     /// Codex rollout 巡检器合成的事件。
     Rollout,
+    /// WorkBuddy transcript 巡检器合成的「等用户作答」事件。
+    Transcript,
 }
 
 impl EventSource {
@@ -545,6 +570,7 @@ impl EventSource {
         match self {
             EventSource::Hook => "hook",
             EventSource::Rollout => "rollout",
+            EventSource::Transcript => "transcript",
         }
     }
 }
@@ -671,6 +697,7 @@ fn consume_inbox<R: Runtime>(
     state: &StatusState,
     tokens: &mut TokenTracker,
     codex: &mut CodexRolloutWatcher,
+    workbuddy: &mut WorkbuddyTranscriptWatcher,
 ) -> bool {
     let Ok(entries) = fs::read_dir(inbox) else {
         // 目录本身读不出来（被删、权限、正被占用）：原先这里静默 `return false`，
@@ -735,7 +762,15 @@ fn consume_inbox<R: Runtime>(
         match parsed {
             Some(event) => {
                 let _ = fs::remove_file(&path);
-                changed |= apply_status_event(app, state, tokens, codex, EventSource::Hook, event);
+                changed |= apply_status_event(
+                    app,
+                    state,
+                    tokens,
+                    codex,
+                    workbuddy,
+                    EventSource::Hook,
+                    event,
+                );
             }
             None => {
                 // ⚠️ 只记文件名与判定，**不记内容**：坏文件很可能是一条写了一半的提问，
@@ -824,14 +859,16 @@ fn order_inbox_batch(
 
 /// 把一条**规范事件**送进内核 —— 所有事件源的唯一入口。
 ///
-/// 事件源目前有两个：hook（inbox 里的 JSON，兼容层已归一化）与 Codex rollout 补漏
-/// （`codex_rollout.rs` 合成）。两者都产出 `AgentEvent`，因此后续处理完全共用：
+/// 事件源目前有三个：hook（inbox 里的 JSON，兼容层已归一化）、Codex rollout 补漏
+/// （`codex_rollout.rs` 合成）与 WorkBuddy transcript 补漏（`workbuddy_transcript.rs`
+/// 合成的「等用户作答」两条）。三者都产出 `AgentEvent`，因此后续处理完全共用：
 /// 广播给前端调试、登记 transcript、取存档回填、进内核。
 fn apply_status_event<R: Runtime>(
     app: &AppHandle<R>,
     state: &StatusState,
     tokens: &mut TokenTracker,
     codex: &mut CodexRolloutWatcher,
+    workbuddy: &mut WorkbuddyTranscriptWatcher,
     source: EventSource,
     event: AgentEvent,
 ) -> bool {
@@ -879,6 +916,15 @@ fn apply_status_event<R: Runtime>(
         if let Some(transcript) = event.transcript_path.as_deref() {
             tokens.observe(&key, Path::new(transcript));
         }
+    }
+    // WorkBuddy：hook payload 的 transcript_path 是「等用户作答」补漏的登记入口
+    // （见 `workbuddy_transcript` 模块文档：AskUserQuestion 等待期间引擎不派发任何 hook）。
+    // 同时把 hook 改出来的灯态同步回巡检器的去抖基线，避免作答后 result 行再补一条重复的绿。
+    if source == EventSource::Hook && event.provider == Provider::Workbuddy {
+        if let Some(transcript) = event.transcript_path.as_deref() {
+            workbuddy.observe(&key, &event.session_id, Path::new(transcript));
+        }
+        workbuddy.note_light(&key, event.kind, event.agent_id.is_some());
     }
     // 回填摘要在 **registry 锁之外**取：内部只查一张内存 HashMap，不做 I/O。
     let seed = state.store.seed_for(&key);
