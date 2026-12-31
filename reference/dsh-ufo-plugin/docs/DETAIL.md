@@ -27,9 +27,10 @@ bridge except the cumulative usage numbers UFO already displays.
 
 - UFO with the `deepseek` hook adapter (the version in this repository; 1.0.3 and older answer
   `no hook adapter for Deepseek`).
-- This Harness at `0.3.0-rc.1` or newer (`engines.dsh`). The bridge reaches the root context
-  through the `Context.root` symbol, the only form cordis has offered since `4.0.0-rc.12`; on an
-  older Harness the row installs but never activates.
+- This Harness at `0.4.0-rc.2` or newer within the `0.4` line (`engines.dsh`). The bridge reaches
+  the root context through the `Context.root` symbol (`Symbol.for('cordis.root')`), which the
+  bundled cordis 4.3.0 still provides; an older Harness is outside the supported range and its
+  compatibility verdict rejects the row.
 - `ufo` on `PATH`, or set `command` in the row's `config` to the executable's full path — useful
   while testing a development build.
 

@@ -11,7 +11,7 @@ UFO 从本仓这一版起不再读 DSH 的投影缓存，改为「插件 → `uf
 
 | 项 | 要求 |
 |---|---|
-| DSH | `^0.3.0-rc.1`（`package.json` 的 `engines.dsh`）。更老的 DSH 用属性 `ctx.root` 而不是 `ctx[Context.root]`（cordis 4.0.0-rc.12 才改），本插件装上也不会激活 |
+| DSH | `^0.4.0-rc.2`（`package.json` 的 `engines.dsh`；已按 0.4.0-rc.2 的会话、提问、审批与投影 API 校对）。更老的 DSH 不在支持范围内 |
 | UFO | 带 `deepseek` 适配器的版本（旧版回 `no hook adapter for Deepseek`） |
 
 ⚠️ DSH 升级后先确认「插件」面板里这一行还在生效：`apply` 抛错时 DSH 只把它标成未生效，

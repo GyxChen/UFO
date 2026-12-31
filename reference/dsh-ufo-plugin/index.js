@@ -17,7 +17,7 @@
  * - **不许阻塞会话**：spawn 不 await、不写 stdout，失败只记日志；
  * - **不许抛异常**：插件跑在 DSH Host 进程里，一个未捕获异常会打断用户正在跑的会话；
  * - **不许假设 DSH 的 cordis 版本**：`ctx.root` 在 cordis 4.0.0-rc.12 就被删了（0.3.0-rc.1 上是
- *   4.2.0），改按全局符号取根 ctx（见 `ROOT_CONTEXT`）—— 否则注册 waterfall 那一句就抛
+ *   4.2.0，0.4.0-rc.2 上是 4.3.0），改按全局符号取根 ctx（见 `ROOT_CONTEXT`）—— 否则注册 waterfall 那一句就抛
  *   TypeError，DSH 会把整行插件标成未生效，灯一盏都不亮；
  * - **只报灯要动的事件**：`tool/call` / `tool/result` 一律不报 —— 一轮里几十条，
  *   每条起一个进程不值得，绿常亮由 turn 边界概括；
@@ -181,6 +181,7 @@ export function apply(ctx, config = {}) {
   function tokensOf(session) {
     try {
       // `getProjections` 是现行读脸；旧的 `snapshot` 在 0.3.0-rc.1 上只剩一条 deprecated 转发。
+      // 0.4.0-rc.2 仍返回 `values.tokenUsage`，四个计数字段未变。
       const snapshot = service('sessionProjections')?.getProjections?.(session, ['tokenUsage'])
       const usage = snapshot?.values?.tokenUsage
       if (usage === undefined || usage === null) return undefined
@@ -395,6 +396,7 @@ export function apply(ctx, config = {}) {
   //   cordis 会用该 scope 过滤监听器；`global: true` 让这条监听器跳过过滤，任何会话的提问都收得到。
   //   只靠「根 ctx 是祖先」在 0.3.0-rc.1 上**不够**：实测（2026-12-14）根 ctx 上的监听依旧收不到，
   //   而 `session/event` 一直正常 —— 于是灯能变绿、就是不变黄，这种半瘫最难查。
+  //   0.4.0-rc.2 的 waterfall 仍按 scope 过滤，因此这里保留 global。
   // - `prepend: true` 让它在任何「认领请求」的应答方之前跑；waterfall 里后来者一认领，后面的监听器就
   //   不会再执行，插件必须排在前面才看得见这一档。
   // - 根 ctx 上的监听不会被插件自动回收，所以自己用 `ctx.effect` 登记 disposer。

@@ -23,6 +23,9 @@
 ## 前置条件
 
 - 带 `deepseek` 适配器的 UFO（本仓这一版；1.0.3 及更早只会回 `no hook adapter for Deepseek`）。
+- 本 Harness 为 `0.4.0-rc.2` 及以上（限定在 `0.4` 分支内，见 `engines.dsh`）。插件通过根上下文符号
+  `Context.root`（`Symbol.for('cordis.root')`）挂载提问监听，随附的 cordis 4.3.0 仍提供该符号；
+  更老的 Harness 不在支持范围内，会被兼容性判定拒绝。
 - `ufo` 在 `PATH` 上；否则把这一行的 `config.command` 改成可执行文件全路径 ——
   用开发版验证时就是这样做的。
 

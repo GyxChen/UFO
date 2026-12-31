@@ -10,8 +10,8 @@
 # ⚠️ 一个 profile 装一次：desktop 与 web 是两个独立的 profile，各自的会话由各自的
 # DSH 进程托管，插件只在自己那个进程里能看到事件。
 #
-# ⚠️ 需要 DSH `^0.3.0-rc.1`（见 package.json 的 engines.dsh）：插件靠 `ctx[Context.root]`
-# 拿根上下文，cordis 4.0.0-rc.12 之前这个属性还叫 `ctx.root`。DSH 升级后如果这一行
+# ⚠️ 需要 DSH `^0.4.0-rc.2`（见 package.json 的 engines.dsh）：插件靠 `ctx[Context.root]`
+# 拿根上下文（DSH 0.4.0-rc.2 随附 cordis 4.3.0，根符号仍为 `Symbol.for('cordis.root')`）。DSH 升级后如果这一行
 # 显示未生效，先看是不是版本区间被拒了，而不是先怀疑 command。
 - insert:
     - id: ufo-status-bridge

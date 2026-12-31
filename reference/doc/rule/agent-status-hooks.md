@@ -575,7 +575,7 @@ DSH 的模型路由是两层：`cordis.patch.yml` 选 `provider` + `model`，真
 | 项 | 说明 |
 |---|---|
 | 安装 | Host-only bundle，装进 DSH 的 profile 即生效（**插件** → **添加插件**，或本地路径安装） |
-| 版本 | 插件 `package.json` 的 `engines.dsh` 卡 `^0.3.0-rc.1`：更老的 DSH 用 `ctx.root`（cordis 4.0.0-rc.12 之前）而不是 `ctx[Context.root]`，装上也激活不了。DSH 大版本升级后该行会被判 `incompatible-version`，改区间而不是要豁免 |
+| 版本 | 插件 `package.json` 的 `engines.dsh` 卡 `^0.4.0-rc.2`（已按 0.4.0-rc.2 随附的 cordis 4.3.0 与会话/提问/审批/投影 API 校对）。DSH 升级后若超出区间，该行会被判 `incompatible-version` 并跳过；先核对插件用到的 API，再改区间而不是要豁免 |
 | 命令 | `config.command` 默认 `ufo`（安装器已写进用户 PATH）；开发期指向 `src-tauri/target/debug/tauri-app.exe` |
 | 自查 ① | `ufo --status-hook --provider deepseek` 手动喂一条方言 payload：期望 exit 0 且悬浮窗约 500ms 出灯 |
 | 自查 ② | 转灯日志里 `writer: "hook"` / `stage: "inbox_write"` 那行 = 插件真的调到了 |
@@ -583,13 +583,14 @@ DSH 的模型路由是两层：`cordis.patch.yml` 选 `provider` + `model`，真
 
 ### 维护者须知：踩过的坑
 
-前三条是 2026-12-11 实机验证时踩出来的，第四条是 12-13 DSH 升到 0.3.0-rc.1 时踩的，第五条是 12-14 复查时补的，改动插件前先看：
+前三条是 2026-12-11 实机验证时踩出来的，第四条是 12-13 DSH 升到 0.3.0-rc.1 时踩的，第五条是 12-14 复查时补的，第六条是 12-31 DSH 升到 0.4.0-rc.2 时补的，改动插件前先看：
 
 1. **提问 waterfall 必须挂在根 ctx 上，而根 ctx 现在只有符号键，且必须带 `{ global: true, prepend: true }`。** DSH 派发它时带的是 agent 的 scope（`ctx.waterfall(scopeTarget(agent, agent), …)`），cordis 按 scope 过滤监听器：`global: true` 让这条监听器**跳过过滤**，任何会话的提问都收得到 —— 只依赖「根 ctx 是 agent 的祖先」并不够（12-14 在 0.3.0-rc.1 上实测：根 ctx 上的普通监听依旧一条都收不到，而 `session/event` 一直正常，于是「灯能变绿、就是不变黄」这种半瘫最难查）。`prepend: true` 保证排在「认领请求」的应答方（客户端 UI）前面 —— waterfall 里后来者一认领，排在后面的监听器就永远不会执行。**取根 ctx 的写法也随 cordis 变过**：4.0.0-rc.12 之前是属性 `ctx.root`，之后只剩 `ctx[Context.root]`（= 全局符号 `Symbol.for('cordis.root')`）。插件用符号取，既不依赖 `@deepseek-ai/cordis`（本包是 link 安装，解析不到 DSH 的 node_modules），又不会在 `apply` 里抛。根 ctx 的监听不会被插件自动回收，要用 `ctx.effect` 登记 disposer。
 2. **一轮开着要保活。** 内核的「无响应超时」默认 60 秒，而插件一轮只发 `TurnStart` 与 `TurnEnd` 两条 —— 跑测试、生图这种长任务中途灯会自己灭。现在每 30 秒补一条 `TurnStart`（`seq` 取会话当前值，否则会被内核当成迟到事件丢掉）；**正在等人回答/批准时不发**，否则黄灯被自己顶回绿。
 3. **「回到绿」不能只靠 waterfall 的 `finally`。** 实测提问被回答后那个 promise 没有把控制权还回来，灯会一直黄到本轮结束。现在改为：等回答期间 DSH 不产生事件，所以**下游出现的第一个 `tool/result` / `step/end` / `turn/end` / `user/message`** 就判定人已处理完；用 `waiting` 标记保证只发一次，后台 job 之类的杂事件不参与判定。
 4. **插件可能一行日志都没有就不工作了。** `apply` 抛错时 DSH 把整行判成未生效（`cordis_inspect` 的 `Config.listConfigs` 里 `status: "absent"`），既不 spawn hook、也不会自己重试 —— UFO 侧看到的就是「一夜之间这家的灯全灭了」，而 `session-records.db` 里最后一条记录停在升级那一刻。排查顺序：先看插件面板里这一行是否还在生效，再看 `engines.dsh` 是否被新版判不兼容，最后才是 `command` 指没指对。2026-12-13 那次就是 `ctx.root` 被 cordis 删掉导致 `apply` 抛 TypeError。
 5. **插件不许在 waterfall 事件上「只观察不回调」。** 调试探针曾挂在 `tools/execute` 上并直接返回 —— 那是 waterfall，不调 `next()` 就等于把整条工具分发链截断，宿主里**所有 agent 的工具调用**都报 `Cannot read properties of undefined (reading 'isError')`，连 `pwsh` 都起不来。要探就挂 `emit` 事件（`tools/result`、`session/event`），或者在 waterfall 里 `return next()`。这条代价比看起来大：根 ctx 的监听不随插件卸载回收，出事只能重启宿主进程。
+6. **升级 DSH 后先核对 API，再升 `engines.dsh`。** 2026-12-31 升到 0.4.0-rc.2 时，插件用到的事件形状和选项都还在：`session/event` / `session/disposed` 仍可在根 ctx 订阅，`user-questions/request` 仍是 `(request, next)` waterfall 且仍需 `{ global: true, prepend: true }`（cordis 4.3.0 的 `ctx.on` 选项仍是对象，不是布尔），`request.header.config` 仍有 `provider` / `model`，`tokenUsage` 仍是四个字段（`uncachedInputTokens` / `cacheReadTokens` / `cacheWriteTokens` / `outputTokens`）。当时插件声明还停在 `^0.3.0-rc.1`，新版本直接判 `incompatible-version` 并跳过加载；核对后把 `engines.dsh` 改成 `^0.4.0-rc.2`（不要加版本豁免）、升插件版本号并重载即可。
 
 ### 与其它家的差别
 
